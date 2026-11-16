@@ -1,0 +1,56 @@
+tools:
+  edit:
+    signature: "edit <start_line>:<end_line>\n<replacement_text>\nend_of_edit"
+    end_name: end_of_edit
+    docstring: "Replaces lines <start_line> through <end_line> (inclusive) in the currently open file with <replacement_text>. Automatically runs syntax linting before applying."
+    arguments:
+      - name: line_range
+        type: string
+        description: "Line range in format start_line:end_line"
+        required: true
+      - name: replacement_text
+        type: string
+        description: "The new code to put in place of the line range (preserve exact indentation)"
+        required: true
+  insert:
+    signature: "insert <line_number>\n<text_to_insert>\nend_of_insert"
+    end_name: end_of_insert
+    docstring: "Inserts <text_to_insert> after <line_number> in the currently open file with automatic syntax checking."
+    arguments:
+      - name: line_number
+        type: integer
+        description: "Line number to insert after"
+        required: true
+      - name: text_to_insert
+        type: string
+        description: "Text to insert"
+        required: true
+  str_replace_editor:
+    signature: "str_replace_editor <view|create|str_replace> <path> [<old_str>] [<new_str>]"
+    docstring: "Anthropic-style file editor supporting view, create, and exact str_replace with syntax linting."
+    arguments:
+      - name: command
+        type: string
+        description: "Subcommand: view, create, or str_replace"
+        required: true
+        enum: ["view", "create", "str_replace"]
+      - name: path
+        type: string
+        description: "Target file or directory path"
+        required: true
+      - name: old_str
+        type: string
+        description: "Exact string to replace (for str_replace) or file content (for create)"
+        required: false
+      - name: new_str
+        type: string
+        description: "Replacement string (for str_replace)"
+        required: false
+  filemap:
+    signature: "filemap [<file_path>]"
+    docstring: "Displays an AST symbol map (classes, methods, functions with line ranges) for the given file."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Path to the file to inspect"
+        required: false

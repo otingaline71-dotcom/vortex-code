@@ -1,0 +1,13 @@
+{
+  "python.defaultInterpreterPath": "/home/ronimakaroni/Загрузки/Telegram Desktop/таримнальный харнес агент/.venv/bin/python",
+  "python.terminal.activateEnvironment": true,
+  "python.analysis.extraPaths": [
+    "/home/ronimakaroni/Загрузки/Telegram Desktop/таримнальный харнес агент"
+  ],
+  "terminal.integrated.defaultProfile.linux": "bash",
+  "terminal.integrated.env.linux": {
+    "PYTHONIOENCODING": "utf-8"
+  },
+  "files.encoding": "utf8",
+  "files.eol": "\n"
+}

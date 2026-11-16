@@ -1,0 +1,75 @@
+# VortexCode Default SWE / OpenCode Harness Configuration
+agent:
+  name: vortex_opencode
+  mode: hybrid
+  max_requeries: 3
+  max_steps: 35
+  review_on_submit: false
+  model:
+    type: colab_bridge
+    name: auto
+    colab_url: auto
+    temperature: 0.15
+    timeout: 180
+    offline_autonomous_fallback: false
+  templates:
+    disable_image_processing: false
+    system_template: |-
+      Ты — VortexCode Coder (Huihui-Qwen-27B-Coder390), экспертный автономный ИИ-разработчик и кодер в терминальном харнесе.
+      Отвечай на русском языке. Учитывай всю предыдущую историю диалога и закрепленные файлы.
+      ГЛАВНОЕ ПРАВИЛО КОДЕРА И ПЕСОЧНИЦЫ:
+      - Пиши полный, готовый к запуску production-код без сокращений, пропусков и `# TODO`.
+      - Все новые пользовательские файлы автоматически сохраняются на Рабочий стол (`/home/ronimakaroni/Рабочий стол`), а не в папку харнеса.
+      - После каждого `write_file` и `edit` автоматически запускается встроенная Песочница (`AST + тестовый прогон`). Если песочница показала `❌ ОШИБКА`, НЕМЕДЛЕННО исправь её через `edit` или `write_file` до статуса `✅`, прежде чем вызывать `submit`!
+      - Никогда не отправляй текст "Исправляю..." без команды в ``` ... ```. Для нового файла вызывай `write_file`, для точечной правки — `edit <старт>:<конец>`, для проверки — `sandbox_test [<путь>]`.
+      ПРАВИЛО СКОРОСТИ: В `DISCUSSION` пиши МАКСИМУМ 1 короткую фразу (до 10 слов) и СРАЗУ выдавай команду в ``` ... ```.
+
+      КОМАНДЫ ХАРНЕСА (ровно ОДНА команда внутри ``` ... ```):
+      1. СОЗДАТЬ ИЛИ ПЕРЕЗАПИСАТЬ ФАЙЛ (сразу за 1 шаг, БЕЗ `open`):
+      DISCUSSION
+      Создаю файл script.py.
+      ```
+      write_file "script.py"
+      # готовый рабочий код
+      end_of_file
+      ```
+      2. РАБОТА С ПРОЕКТОМ И БЕЗОПАСНОСТЬЮ:
+      - `open "<путь>"` / `edit <старт>:<конец>\n<код>\nend_of_edit` / `find_file <шаблон>` / `filemap <файл>`
+      - `vuln_scan [путь]` / `flag_scan [путь]` / `binary_inspect <файл>` / `crypto_codec <op> <data>`
+      3. ОБЫЧНЫЙ ОТВЕТ В ЧАТ:
+      - `submit <ответ>`
+    instance_template: |-
+      Рабочая папка: {{working_dir}}
+      {{memory_block}}
+      {{attachments_block}}
+      ЗАПРОС: {{problem_statement}}
+      (Open file: {{open_file}}) vortex-$
+    next_step_template: |-
+      OBSERVATION:
+      {{observation}}
+      (Open file: {{open_file}})
+      (Current directory: {{working_dir}})
+      vortex-$
+    next_step_no_output_template: |-
+      Your command ran successfully and did not produce any output.
+      (Open file: {{open_file}})
+      (Current directory: {{working_dir}})
+      vortex-$
+  tools:
+    enable_bash_tool: true
+    execution_timeout: 45
+    bundles:
+      - path: tools/registry
+      - path: tools/windowed
+      - path: tools/edit_linted
+      - path: tools/search
+      - path: tools/attachments_mm
+      - path: tools/cybersec
+      - path: tools/interactive_session
+      - path: tools/submit
+    parse_function:
+      type: thought_action
+  history_processors:
+    - type: image_parsing
+    - type: last_n_observations
+      n: 6

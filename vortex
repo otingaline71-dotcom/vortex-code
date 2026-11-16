@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+TARGET="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$TARGET")" && pwd)"
+export PYTHONIOENCODING=utf-8
+cd "$SCRIPT_DIR"
+exec "$SCRIPT_DIR/.venv/bin/python" -m vortexcode "$@"

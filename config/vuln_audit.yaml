@@ -1,0 +1,56 @@
+# VortexCode DevSecOps Vulnerability Audit & Auto-Remediation Profile
+agent:
+  name: vortex_vuln_auditor
+  mode: audit
+  max_requeries: 3
+  max_steps: 35
+  review_on_submit: true
+  model:
+    type: colab_bridge
+    name: auto
+    colab_url: auto
+    temperature: 0.05
+    timeout: 300
+    offline_autonomous_fallback: true
+  templates:
+    system_template: |-
+      SETTING: You are VortexCode Security Auditor. Your goal is to audit source code and attachments for security vulnerabilities (SQLi, RCE, Command Injection, XSS, SSRF, Buffer Overflows, Path Traversal, Hardcoded Secrets), remediate them with clean patches, and verify the fix.
+
+      COMMANDS:
+      {{command_docs}}
+
+      RESPONSE FORMAT:
+      DISCUSSION
+      Security analysis and next command.
+      ```
+      <command>
+      ```
+    instance_template: |-
+      <audit_target>
+      {{working_dir}}
+      </audit_target>
+
+      {{attachments_block}}
+
+      AUDIT REQUEST:
+      {{problem_statement}}
+
+      (Open file: {{open_file}})
+      (Current directory: {{working_dir}})
+      vortex-audit$
+  tools:
+    enable_bash_tool: true
+    bundles:
+      - path: tools/registry
+      - path: tools/windowed
+      - path: tools/edit_linted
+      - path: tools/search
+      - path: tools/attachments_mm
+      - path: tools/cybersec
+      - path: tools/submit
+    parse_function:
+      type: thought_action
+  history_processors:
+    - type: image_parsing
+    - type: last_n_observations
+      n: 8

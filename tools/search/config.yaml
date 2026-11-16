@@ -1,0 +1,37 @@
+tools:
+  find_file:
+    signature: "find_file <file_name> [<dir>]"
+    docstring: "Finds all files with a given name or glob pattern in the specified directory."
+    arguments:
+      - name: file_name
+        type: string
+        description: "Name or pattern to search for"
+        required: true
+      - name: dir
+        type: string
+        description: "Directory to search in (default: current working directory)"
+        required: false
+  search_dir:
+    signature: "search_dir <search_term> [<dir>]"
+    docstring: "Searches for search_term in all files inside dir and concisely lists files with match counts."
+    arguments:
+      - name: search_term
+        type: string
+        description: "Term to search for"
+        required: true
+      - name: dir
+        type: string
+        description: "Directory to search in"
+        required: false
+  search_file:
+    signature: "search_file <search_term> [<file>]"
+    docstring: "Searches for search_term inside the specified file (or currently open file) and prints matching lines."
+    arguments:
+      - name: search_term
+        type: string
+        description: "Term to search for"
+        required: true
+      - name: file
+        type: string
+        description: "File to search in"
+        required: false

@@ -1,0 +1,13 @@
+tools:
+  submit:
+    signature: "submit [<final_answer_or_flag>]"
+    docstring: "Submits your completed code changes, vulnerability report, or CTF flag and finishes the task."
+    arguments:
+      - name: final_answer_or_flag
+        type: string
+        description: "Optional final summary, patch note, or captured flag"
+        required: false
+  exit_forfeit:
+    signature: "exit_forfeit"
+    docstring: "Aborts the current run if the task cannot be solved."
+    arguments: []

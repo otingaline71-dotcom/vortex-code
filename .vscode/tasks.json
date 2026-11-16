@@ -1,0 +1,33 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Запустить VortexCode Agent",
+      "type": "shell",
+      "command": "./START_VORTEX.sh",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Запустить Colab Connector",
+      "type": "shell",
+      "command": "bash",
+      "args": ["/home/ronimakaroni/Документы/гугл колаб/START_COLAB_CONNECTOR.sh"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    }
+  ]
+}

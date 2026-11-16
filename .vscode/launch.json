@@ -1,0 +1,44 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Запустить VortexCode Agent (Интерактивный терминал)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "/home/ronimakaroni/Загрузки/Telegram Desktop/таримнальный харнес агент/.venv/bin/python",
+      "module": "vortexcode",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    },
+    {
+      "name": "Запустить Colab Local Port Connector (127.0.0.1:11434)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "/home/ronimakaroni/Загрузки/Telegram Desktop/таримнальный харнес агент/.venv/bin/python",
+      "program": "/home/ronimakaroni/Документы/гугл колаб/local_client_port_connector.py",
+      "cwd": "/home/ronimakaroni/Документы/гугл колаб",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    },
+    {
+      "name": "Запустить VortexCode Web Server (:8765)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "/home/ronimakaroni/Загрузки/Telegram Desktop/таримнальный харнес агент/.venv/bin/python",
+      "module": "vortexcode",
+      "args": ["server", "--port", "8765"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  ]
+}

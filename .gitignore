@@ -1,0 +1,24 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# VortexCode runtime state, logs & user data
+.vortex_memory/
+.vortex_attachments/
+trajectories/
+
+# Archives & OS metadata
+*.zip
+.DS_Store
+Thumbs.db

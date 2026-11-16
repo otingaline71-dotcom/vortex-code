@@ -1,0 +1,37 @@
+tools:
+  open:
+    signature: "open <path> [<line_number>]"
+    docstring: "Opens the file at the given path in the windowed viewer. If line_number is provided, centers the window around that line."
+    arguments:
+      - name: path
+        type: string
+        description: "The path to the file to open"
+        required: true
+      - name: line_number
+        type: integer
+        description: "The line number to jump to"
+        required: false
+  goto:
+    signature: "goto <line_number>"
+    docstring: "Moves the currently open file window to display starting around <line_number>."
+    arguments:
+      - name: line_number
+        type: integer
+        description: "The line number to navigate to"
+        required: true
+  scroll_down:
+    signature: "scroll_down"
+    docstring: "Scrolls the windowed file viewer down by one window."
+    arguments: []
+  scroll_up:
+    signature: "scroll_up"
+    docstring: "Scrolls the windowed file viewer up by one window."
+    arguments: []
+  create:
+    signature: "create <filename>"
+    docstring: "Creates and opens a new empty file with the given filename."
+    arguments:
+      - name: filename
+        type: string
+        description: "The path/name of the file to create"
+        required: true

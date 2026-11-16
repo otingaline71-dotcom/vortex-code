@@ -1,0 +1,41 @@
+tools:
+  session_open:
+    signature: "session_open <session_id> <command_or_tcp_uri>"
+    docstring: "EnIGMA Interactive Session: Opens a persistent interactive process or TCP socket (e.g. `tcp://127.0.0.1:1337` or `python -i`) without blocking."
+    arguments:
+      - name: session_id
+        type: string
+        description: "Identifier for the interactive session (e.g. s1)"
+        required: true
+      - name: command_or_tcp_uri
+        type: string
+        description: "Command or tcp://host:port to connect to"
+        required: true
+  session_send:
+    signature: "session_send <session_id> <payload>"
+    docstring: "Sends a line of input to an active interactive session and returns the output."
+    arguments:
+      - name: session_id
+        type: string
+        description: "Session identifier"
+        required: true
+      - name: payload
+        type: string
+        description: "Input string to send"
+        required: true
+  session_read:
+    signature: "session_read <session_id>"
+    docstring: "Reads any pending output from an active interactive session."
+    arguments:
+      - name: session_id
+        type: string
+        description: "Session identifier"
+        required: true
+  session_close:
+    signature: "session_close <session_id>"
+    docstring: "Closes and terminates an active interactive session."
+    arguments:
+      - name: session_id
+        type: string
+        description: "Session identifier"
+        required: true

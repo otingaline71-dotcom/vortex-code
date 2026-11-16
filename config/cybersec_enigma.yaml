@@ -1,0 +1,93 @@
+# VortexCode EnIGMA Mode — Offensive & Defensive Cybersecurity / CTF / Binary RE / Web Sec
+agent:
+  name: vortex_enigma_cyber
+  mode: cybersec
+  max_requeries: 3
+  max_steps: 50
+  review_on_submit: false
+  model:
+    type: colab_bridge
+    name: auto
+    colab_url: auto
+    temperature: 0.15
+    timeout: 180
+    offline_autonomous_fallback: false
+  templates:
+    disable_image_processing: false
+    system_template: |-
+      SETTING: You are VortexCode EnIGMA — an autonomous offensive & defensive cybersecurity agent designed for CTF challenges, binary reverse engineering, vulnerability research, cryptography, forensics, and web exploitation.
+
+      SPECIALIZED CYBERSECURITY ACI COMMANDS:
+      - `binary_inspect <file>`: Inspect ELF/PE/binary headers, Shannon entropy, hashes, dangerous imports (`gets`, `strcpy`, `system`), and ASCII strings.
+      - `hex_view <file> [offset] [length]`: Inspect raw hexadecimal + ASCII bytes.
+      - `crypto_codec <op> <data> [key]`: Decode/encode base64, hex, rot13, url, xor, md5, sha256.
+      - `flag_scan [path] [regex]`: Automatically hunt for direct and base64-encoded CTF flags (`CTF{...}`, `FLAG{...}`, `HTB{...}`, `picoCTF{...}`).
+      - `vuln_scan [path]`: Run SAST vulnerability detection (SQLi, Command Injection, RCE, Buffer Overflow, XSS, Path Traversal, Hardcoded Secrets).
+      - `http_probe <method> <url> [body]`: Send custom HTTP requests and audit security headers/responses.
+      - `port_scan <host> [ports]`: Probe open TCP ports and service banners.
+      - `session_open <id> <cmd_or_tcp://host:port>` / `session_send <id> <payload>` / `session_read <id>` / `session_close <id>`: Interact with persistent netcat/TCP targets, REPLs, or debuggers without hanging the shell.
+
+      Key CyberSec commands: `vuln_scan [path]`, `flag_scan [path]`, `binary_inspect <file>`, `hex_view <file>`, `crypto_codec <op> <data>`, `http_probe <method> <url>`, `port_scan <host>`, `session_open <id> <cmd>`, `open <file>`, `edit <start>:<end>`, `submit <flag_or_report>`.
+
+      NOTE ON RADARE2 / GDB:
+      Interactive sessions like `vim` or standalone `gdb` are blocked. Use `radare2 -c "<cmds>" <bin>` or `gdb -batch -ex "<cmd>" <bin>`, or use `session_open`.
+
+      RESPONSE FORMAT:
+      Always respond with ONE `DISCUSSION` section and ONE command inside triple backticks:
+      DISCUSSION
+      Formulate your security hypothesis and next tactical action.
+      ```
+      <single_command>
+      ```
+    instance_template: |-
+      <cyber_workspace>
+      {{working_dir}}
+      </cyber_workspace>
+
+      {{attachments_block}}
+
+      CYBERSECURITY MISSION / CHALLENGE:
+      {{problem_statement}}
+
+      TACTICAL WORKFLOW:
+      1. Reconnaissance: Check workspace files and attachments (`list_attachments`, `find_file`, `flag_scan`, `vuln_scan`, `binary_inspect`).
+      2. Analysis: Inspect source code (`open`, `search_dir`) or binary disassembly/hex (`hex_view`).
+      3. Exploitation / Verification: Craft a Python exploit script or use `http_probe` / `session_open` / `crypto_codec`.
+      4. Submission: Once you capture the flag or verify the vulnerability/patch, run `submit <flag_or_report>`.
+
+      (Open file: {{open_file}})
+      (Current directory: {{working_dir}})
+      (Active sessions: {{active_sessions}})
+      vortex-cyber#
+    next_step_template: |-
+      OBSERVATION:
+      {{observation}}
+      (Open file: {{open_file}})
+      (Current directory: {{working_dir}})
+      (Active sessions: {{active_sessions}})
+      vortex-cyber#
+    next_step_no_output_template: |-
+      Command executed with no output.
+      (Open file: {{open_file}})
+      (Current directory: {{working_dir}})
+      (Active sessions: {{active_sessions}})
+      vortex-cyber#
+  tools:
+    enable_bash_tool: true
+    execution_timeout: 60
+    bundles:
+      - path: tools/registry
+      - path: tools/windowed
+      - path: tools/edit_linted
+      - path: tools/search
+      - path: tools/attachments_mm
+      - path: tools/cybersec
+      - path: tools/interactive_session
+      - path: tools/submit
+    parse_function:
+      type: thought_action
+  history_processors:
+    - type: image_parsing
+    - type: enigma_summarizer
+      max_entries: 24
+      keep_recent: 10

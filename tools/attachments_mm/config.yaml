@@ -1,0 +1,21 @@
+tools:
+  view_image:
+    signature: "view_image <image_path>"
+    docstring: "Displays an attached or local image as base64-encoded markdown for multimodal inspection."
+    arguments:
+      - name: image_path
+        type: string
+        description: "Path to the image file (PNG, JPEG, WEBP, GIF)"
+        required: true
+  attach_file:
+    signature: "attach_file <path_or_url>"
+    docstring: "Attaches a file, binary, archive, directory, or URL into the current agent session and extracts metadata/preview."
+    arguments:
+      - name: path_or_url
+        type: string
+        description: "File path, directory path, or URL to attach"
+        required: true
+  list_attachments:
+    signature: "list_attachments"
+    docstring: "Lists all currently attached files, images, binaries, and archives in the session."
+    arguments: []

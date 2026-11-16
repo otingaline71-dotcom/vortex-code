@@ -1,0 +1,90 @@
+tools:
+  binary_inspect:
+    signature: "binary_inspect <file_path>"
+    docstring: "EnIGMA CyberSec tool: Analyzes an executable/binary artifact (ELF/PE/raw) for magic header, Shannon entropy, hashes, dangerous imports, and printable ASCII strings."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Path to binary file"
+        required: true
+  hex_view:
+    signature: "hex_view <file_path> [<offset>] [<length>]"
+    docstring: "Displays a formatted hexadecimal and ASCII dump of a file starting at offset."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Path to the file"
+        required: true
+      - name: offset
+        type: integer
+        description: "Starting byte offset (default 0)"
+        required: false
+      - name: length
+        type: integer
+        description: "Number of bytes to display (default 256)"
+        required: false
+  crypto_codec:
+    signature: "crypto_codec <op> <data> [<key>]"
+    docstring: "Encodes, decodes, XORs, or hashes data. Supported ops: base64_enc, base64_dec, hex_enc, hex_dec, rot13, url_dec, sha256, md5, xor."
+    arguments:
+      - name: op
+        type: string
+        description: "Operation name"
+        required: true
+        enum: ["base64_enc", "base64_dec", "hex_enc", "hex_dec", "rot13", "url_dec", "sha256", "md5", "xor"]
+      - name: data
+        type: string
+        description: "Input data string"
+        required: true
+      - name: key
+        type: string
+        description: "Optional XOR key"
+        required: false
+  flag_scan:
+    signature: "flag_scan [<path_or_dir>] [<regex_pattern>]"
+    docstring: "Scans files and base64 blobs for CTF flags (CTF{...}, FLAG{...}, HTB{...}, picoCTF{...}) or custom regex patterns."
+    arguments:
+      - name: path_or_dir
+        type: string
+        description: "File or directory to scan"
+        required: false
+      - name: regex_pattern
+        type: string
+        description: "Custom regex pattern"
+        required: false
+  vuln_scan:
+    signature: "vuln_scan [<path_or_dir>]"
+    docstring: "Static Application Security Testing (SAST) scanner detecting SQLi, Command Injection, RCE (eval/pickle), Buffer Overflows, XSS, Path Traversal, and hardcoded secrets."
+    arguments:
+      - name: path_or_dir
+        type: string
+        description: "Target file or directory to audit"
+        required: false
+  http_probe:
+    signature: "http_probe <method> <url> [<body_or_payload>]"
+    docstring: "Sends an HTTP request to a web target and audits security headers, cookies, status, and response payload."
+    arguments:
+      - name: method
+        type: string
+        description: "HTTP method (GET, POST, HEAD, OPTIONS)"
+        required: true
+      - name: url
+        type: string
+        description: "Target URL"
+        required: true
+      - name: body_or_payload
+        type: string
+        description: "Optional request body"
+        required: false
+  port_scan:
+    signature: "port_scan <host> [<ports_spec>]"
+    docstring: "Scans TCP ports on a target host and grabs service banners."
+    arguments:
+      - name: host
+        type: string
+        description: "Target hostname or IP"
+        required: true
+      - name: ports_spec
+        type: string
+        description: "Comma-separated ports or range (e.g. 22,80,443 or 8000-8090)"
+        required: false
