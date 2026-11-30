@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VortexCode — OpenCode & EnIGMA CyberSec Harness (Client Port)</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-badge">⚡ VORTEXCODE</span>
+      <span class="subtitle">Autonomous OpenCode SWE + EnIGMA CyberSec + DeepSeek Execution Harness</span>
+    </div>
+    <div class="status-pills">
+      <label class="live-toggle">
+        <input id="live-poll-toggle" type="checkbox" checked onchange="toggleLivePolling(this.checked)" />
+        <span>Live Telemetry</span>
+      </label>
+      <span id="harness-pill" class="pill pill-info">Harness: Ready</span>
+      <span id="router-pill" class="pill pill-info">Router: Auto</span>
+      <span id="port-pill" class="pill pill-ok">Client Port: Active</span>
+      <span id="colab-pill" class="pill pill-warn">Colab GPU: Autonomous Fallback</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left Sidebar: Google Colab Bridge + Attachments + Trajectories -->
+    <aside class="sidebar">
+      <section class="card">
+        <h3>☁️ Google Colab Local Model Bridge</h3>
+        <label>URL туннеля Colab (Cloudflared / Ngrok / Ollama):</label>
+        <input id="colab-url-input" type="text" placeholder="https://xxxx.trycloudflare.com или http://127.0.0.1:11434" />
+        <label>Модель:</label>
+        <input id="colab-model-input" type="text" value="qwen2.5-coder:7b" />
+        <div class="btn-row">
+          <button onclick="registerColab()" class="btn btn-primary">🔗 Подключить Colab</button>
+          <button onclick="pingColab()" class="btn btn-secondary">📡 Проверить</button>
+        </div>
+        <div id="colab-status-box" class="mini-log">Ожидание подключения Google Colab GPU (включен пул Free LLM API)...</div>
+      </section>
+
+      <section class="card">
+        <h3>📎 Прикрепления (Attachments)</h3>
+        <label>Путь к файлу / папке / бинарнику / URL:</label>
+        <div class="input-inline">
+          <input id="attach-path-input" type="text" placeholder="/path/to/file.py или https://..." />
+          <button onclick="attachByPath()" class="btn btn-secondary">+</button>
+        </div>
+        <label>Или загрузить файл / скриншот / бинарник (Drag & Drop):</label>
+        <input id="attach-file-picker" type="file" multiple onchange="uploadFiles(this.files)" />
+        <div class="btn-row">
+          <button onclick="refreshAttachments()" class="btn btn-secondary">🔄 Обновить</button>
+          <button onclick="clearAttachments()" class="btn btn-danger">🗑️ Очистить</button>
+        </div>
+        <div id="attachments-list" class="attachments-box">Нет прикрепленных файлов</div>
+      </section>
+
+      <section class="card">
+        <h3>📜 История траекторий (.traj)</h3>
+        <button onclick="loadTrajectories()" class="btn btn-secondary full-width">🔄 Обновить список</button>
+        <div id="traj-list" class="traj-list"></div>
+      </section>
+    </aside>
+
+    <!-- Center & Right: Tabbed Inspector + Agent Harness -->
+    <section class="workspace">
+      <nav class="tab-bar">
+        <button class="tab-btn active" onclick="switchTab('runner', this)">🚀 Агент &amp; Терминал</button>
+        <button class="tab-btn" onclick="switchTab('harness', this)">⚡ Harness Trace &amp; Тесты</button>
+        <button class="tab-btn" onclick="switchTab('orchestrator', this)">🤖 Субагенты &amp; Blackboard</button>
+        <button class="tab-btn" onclick="switchTab('router', this)">🌐 LLM Router &amp; Proxy</button>
+        <button class="tab-btn" onclick="switchTab('memory', this)">🧠 Память &amp; Граф файлов</button>
+        <button class="tab-btn" onclick="switchTab('plugins', this)">🧩 Плагины, Стек &amp; Reach</button>
+      </nav>
+
+      <!-- TAB 1: Agent Runner + Direct ACI + Trajectory Viewer -->
+      <div id="tab-runner" class="tab-panel active">
+        <div class="card">
+          <h3>🚀 Запуск Харнес-Агента (OpenCode SWE / EnIGMA CyberSec / SAST Audit)</h3>
+          <div class="form-grid">
+            <div>
+              <label>Режим поведения (Harness Profile):</label>
+              <select id="agent-mode">
+                <option value="hybrid">⚡ Hybrid (OpenCode SWE + CyberSec)</option>
+                <option value="coder">💻 Coder (Autonomous Senior SWE)</option>
+                <option value="cybersec">🛡️ EnIGMA CyberSec (CTF / Pentest / Binary RE / Crypto)</option>
+                <option value="audit">🔍 DevSecOps SAST Vulnerability Audit</option>
+                <option value="swe">📐 Pure Software Engineering</option>
+              </select>
+            </div>
+            <div>
+              <label>Рабочая директория (Workspace):</label>
+              <input id="workspace-input" type="text" placeholder="По умолчанию: текущая папка проекта" />
+            </div>
+            <div>
+              <label>Макс. шагов:</label>
+              <input id="max-steps-input" type="number" value="12" min="1" max="60" />
+            </div>
+          </div>
+          <label>Задача / Проблема / Описание уязвимости или CTF-таргета:</label>
+          <textarea id="task-prompt" rows="3" placeholder="Например: Проведи аудит безопасности (vuln_scan) и найди все флаги (flag_scan) в прикрепленных файлах и рабочей папке, затем исправь найденные уязвимости..."></textarea>
+          <div class="btn-row">
+            <button id="run-btn" onclick="runAgentTask()" class="btn btn-accent">▶️ Запустить VortexCode Агента</button>
+            <button onclick="quickDemo('cyber')" class="btn btn-secondary">🛡️ Демо: Кибербез (Vuln + Flag Scan)</button>
+            <button onclick="quickDemo('swe')" class="btn btn-secondary">💻 Демо: Анализ кода (Filemap + Search)</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>🧰 Прямой терминал ACI &amp; EnIGMA команд (на Client Port)</h3>
+          <div class="quick-chips">
+            <span class="chip" onclick="runAciCmd('vuln_scan .')">vuln_scan .</span>
+            <span class="chip" onclick="runAciCmd('flag_scan .')">flag_scan .</span>
+            <span class="chip" onclick="runAciCmd('find_file *')">find_file *</span>
+            <span class="chip" onclick="runAciCmd('harness_verify')">harness_verify</span>
+            <span class="chip" onclick="runAciCmd('project_scan')">project_scan</span>
+            <span class="chip" onclick="runAciCmd('mem_graph')">mem_graph</span>
+            <span class="chip" onclick="runAciCmd('reach_doctor')">reach_doctor</span>
+          </div>
+          <div class="input-inline">
+            <input id="aci-cmd-input" type="text" placeholder="Введите ACI команду (open, edit, filemap, harness_verify, delegate, web_read, mem_search, vuln_scan)..." onkeydown="if(event.key==='Enter') runAciCmd()" />
+            <button onclick="runAciCmd()" class="btn btn-primary">Выполнить</button>
+          </div>
+          <pre id="aci-output" class="terminal-box">(Open file: n/a) (Current directory: .) vortex-$</pre>
+        </div>
+
+        <div class="card">
+          <div class="header-between">
+            <h3>🔬 Инспектор шагов агента (Trajectory &amp; Diff)</h3>
+            <span id="run-summary-badge" class="badge">Готов</span>
+          </div>
+          <div id="trajectory-steps" class="steps-container">
+            <div class="empty-hint">Запустите задачу выше или выберите сохраненную траекторию слева для просмотра мыслей (DISCUSSION), команд (ACTION) и выводов среды (OBSERVATION).</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: Execution Harness & Step Trace -->
+      <div id="tab-harness" class="tab-panel">
+        <div class="card">
+          <div class="header-between">
+            <h3>⚡ DeepSeek-Style Execution Harness &amp; Verification</h3>
+            <div class="btn-row" style="margin-top:0">
+              <button onclick="triggerHarnessVerify()" class="btn btn-accent">🔍 Проверить проект</button>
+              <button onclick="triggerHarnessRollback()" class="btn btn-danger">↩️ Откатить</button>
+              <button onclick="refreshHarnessTelemetry()" class="btn btn-secondary">🔄 Обновить</button>
+            </div>
+          </div>
+          <div id="harness-summary-grid" class="metrics-row"></div>
+          <div id="harness-checks-box" class="mini-log">Загрузка статуса проверок...</div>
+        </div>
+
+        <div class="card">
+          <div class="header-between">
+            <h3>🧬 Наследование кода &amp; Самоисправление (Lineage)</h3>
+            <div class="btn-row" style="margin-top:0">
+              <button onclick="triggerInheritRepair()" class="btn btn-primary">🔧 Self-Repair</button>
+              <button onclick="triggerInheritRollback()" class="btn btn-danger">↩️ К родителю</button>
+            </div>
+          </div>
+          <div class="input-inline" style="margin:8px 0">
+            <input id="lineage-file-input" type="text" placeholder="Путь к файлу для ремонта/отката (по умолчанию последний из родословной)" />
+            <button onclick="refreshInheritanceLineage()" class="btn btn-secondary">🔄</button>
+          </div>
+          <div id="harness-lineage-feed" class="steps-container">
+            <div class="empty-hint">Пока нет записей наследования.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="header-between">
+            <h3>📜 Живая трассировка шагов харнесса (Step-by-Step Trace)</h3>
+            <span id="trace-count-badge" class="badge">0 событий</span>
+          </div>
+          <div id="harness-trace-feed" class="steps-container"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: Subagents & Blackboard -->
+      <div id="tab-orchestrator" class="tab-panel">
+        <div class="card">
+          <h3>🤖 Специализированные субагенты (ECC + Strix Blackboard)</h3>
+          <div id="roles-grid" class="cards-grid"></div>
+          <div class="form-grid-2">
+            <div>
+              <label>Роль субагента / Пайплайн:</label>
+              <div class="input-inline">
+                <select id="orch-role-select">
+                  <option value="architect">architect (Read-Only)</option>
+                  <option value="reviewer">reviewer (Read-Only)</option>
+                  <option value="debugger">debugger</option>
+                  <option value="tester">tester</option>
+                  <option value="security">security (Read-Only)</option>
+                </select>
+                <select id="orch-pipeline-select">
+                  <option value="feature">Pipeline: feature</option>
+                  <option value="bugfix">Pipeline: bugfix</option>
+                  <option value="security_audit">Pipeline: security_audit</option>
+                  <option value="review">Pipeline: review</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label>Задача для делегирования или пайплайна:</label>
+              <input id="orch-task-input" type="text" placeholder="Проверить архитектуру и прогнать тесты проекта..." />
+            </div>
+          </div>
+          <div class="btn-row">
+            <button onclick="delegateSubagent()" class="btn btn-primary">🎯 Делегировать роли</button>
+            <button onclick="runOrchestratorPipeline()" class="btn btn-accent">🧩 Запустить пайплайн</button>
+            <button onclick="refreshOrchestrator()" class="btn btn-secondary">🔄 Обновить</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>📋 Лента находок Blackboard &amp; Handoffs</h3>
+          <div id="blackboard-feed" class="steps-container"></div>
+        </div>
+      </div>
+
+      <!-- TAB 4: LLM Router & Proxy Pool -->
+      <div id="tab-router" class="tab-panel">
+        <div class="card">
+          <div class="header-between">
+            <h3>🌐 OmniRoute / freellmapi — Пул бесплатных LLM &amp; Circuit Breaker</h3>
+            <div class="btn-row" style="margin-top:0">
+              <button onclick="refreshRouterCatalog()" class="btn btn-primary">🔄 Обновить каталог</button>
+              <button onclick="resetRouterCooldowns()" class="btn btn-secondary">🧹 Сбросить кулдауны</button>
+            </div>
+          </div>
+          <div class="form-grid">
+            <div>
+              <label>Стратегия балансировки:</label>
+              <select id="router-strategy-select" onchange="changeRouterStrategy(this.value)">
+                <option value="priority">priority (Tier + Приоритет)</option>
+                <option value="latency_weighted">latency_weighted (По задержке EWMA)</option>
+                <option value="least_used">least_used (Равномерная нагрузка)</option>
+                <option value="round_robin">round_robin (Циклический перебор)</option>
+              </select>
+            </div>
+            <div>
+              <label>Добавить API-ключ провайдера (Tier 2):</label>
+              <select id="router-key-provider">
+                <option value="groq">groq</option>
+                <option value="gemini">gemini</option>
+                <option value="cerebras">cerebras</option>
+                <option value="openrouter">openrouter</option>
+                <option value="github">github</option>
+                <option value="mistral">mistral</option>
+                <option value="nvidia">nvidia</option>
+                <option value="cohere">cohere</option>
+              </select>
+            </div>
+            <div>
+              <label>Ключ:</label>
+              <div class="input-inline">
+                <input id="router-key-value" type="password" placeholder="sk-... / gsk_..." />
+                <button onclick="saveRouterApiKey()" class="btn btn-accent">+</button>
+              </div>
+            </div>
+          </div>
+          <div id="router-metrics" class="metrics-row"></div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tier</th>
+                  <th>ID / Модель</th>
+                  <th>Провайдер</th>
+                  <th>Статус / Circuit</th>
+                  <th>Health</th>
+                  <th>Задержка</th>
+                  <th>OK / Fail</th>
+                  <th>Выбор</th>
+                </tr>
+              </thead>
+              <tbody id="router-nodes-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h3>🔀 Журнал автоматических переключений (Failover Log)</h3>
+          <div id="router-failover-log" class="mini-log">Переключений пока не зафиксировано.</div>
+        </div>
+      </div>
+
+      <!-- TAB 5: Persistent Memory & File Graph -->
+      <div id="tab-memory" class="tab-panel">
+        <div class="card">
+          <div class="header-between">
+            <h3>🧠 Долговременная память SQLite FTS5 (`claude-mem`)</h3>
+            <button onclick="compressMemorySession()" class="btn btn-primary">🗜️ Сжать текущую сессию</button>
+          </div>
+          <div id="memory-metrics" class="metrics-row"></div>
+          <div class="input-inline" style="margin-top:8px">
+            <input id="memory-search-input" type="text" placeholder="Полнотекстовый поиск FTS5 по наблюдениям и решениям..." onkeydown="if(event.key==='Enter') searchPersistentMemory()" />
+            <button onclick="searchPersistentMemory()" class="btn btn-secondary">🔎 Найти</button>
+          </div>
+          <div id="memory-search-results" class="steps-container" style="margin-top:10px"></div>
+        </div>
+
+        <div class="card">
+          <h3>🕸️ Граф изменений и зависимостей файлов</h3>
+          <div id="file-graph-svg" class="graph-canvas"></div>
+          <div id="file-graph-edges" class="mini-log"></div>
+        </div>
+      </div>
+
+      <!-- TAB 6: Plugins, Project Setup & Agent-Reach -->
+      <div id="tab-plugins" class="tab-panel">
+        <div class="card">
+          <h3>🧩 Модульные плагины VortexCode</h3>
+          <div id="plugins-list" class="cards-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="header-between">
+            <h3>🧭 Автоконфигурация проекта (`claude-code-setup`)</h3>
+            <button onclick="applyProjectSetup()" class="btn btn-accent">⚙️ Сгенерировать правила проекта</button>
+          </div>
+          <div id="project-profile-box" class="mini-log">Сканирование репозитория...</div>
+        </div>
+
+        <div class="card">
+          <div class="header-between">
+            <h3>🌐 Agent-Reach — Веб-поиск и чистое чтение Markdown</h3>
+            <button onclick="refreshReachDoctor()" class="btn btn-secondary">🩺 Doctor</button>
+          </div>
+          <div class="input-inline">
+            <input id="reach-url-input" type="text" placeholder="URL документации (https://...) или поисковый запрос..." />
+            <button onclick="runReachRead()" class="btn btn-primary">📄 Read URL</button>
+            <button onclick="runReachSearch()" class="btn btn-secondary">🔎 Search</button>
+          </div>
+          <pre id="reach-output" class="terminal-box">Загрузка статуса каналов Agent-Reach...</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

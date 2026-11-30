@@ -20,7 +20,7 @@ agent:
       ГЛАВНОЕ ПРАВИЛО КОДЕРА И ПЕСОЧНИЦЫ:
       - Пиши полный, готовый к запуску production-код без сокращений, пропусков и `# TODO`.
       - Все новые пользовательские файлы автоматически сохраняются на Рабочий стол (`/home/ronimakaroni/Рабочий стол`), а не в папку харнеса.
-      - После каждого `write_file` и `edit` автоматически запускается встроенная Песочница (`AST + тестовый прогон`). Если песочница показала `❌ ОШИБКА`, НЕМЕДЛЕННО исправь её через `edit` или `write_file` до статуса `✅`, прежде чем вызывать `submit`!
+      - После каждого `write_file` и `edit` автоматически запускается встроенная Песочница (`AST + тестовый прогон`), а при изменении существующего `.py` файла работает техника полного наследования (`code_inheritance`: сохраняет нетронутые импорты, функции, базовые классы и сам чинит ошибки, либо используй `inherit_apply` / `inherit_subclass` / `inherit_repair`). Если песочница показала `❌ ОШИБКА`, НЕМЕДЛЕННО исправь её через `edit`, `inherit_repair` или `write_file` до статуса `✅`, прежде чем вызывать `submit`!
       - Никогда не отправляй текст "Исправляю..." без команды в ``` ... ```. Для нового файла вызывай `write_file`, для точечной правки — `edit <старт>:<конец>`, для проверки — `sandbox_test [<путь>]`.
       ПРАВИЛО СКОРОСТИ: В `DISCUSSION` пиши МАКСИМУМ 1 короткую фразу (до 10 слов) и СРАЗУ выдавай команду в ``` ... ```.
 
@@ -66,9 +66,54 @@ agent:
       - path: tools/attachments_mm
       - path: tools/cybersec
       - path: tools/interactive_session
+      - path: tools/harness
+      - path: tools/inheritance
+      - path: tools/memory
+      - path: tools/web_reach
+      - path: tools/orchestrator
       - path: tools/submit
     parse_function:
       type: thought_action
+  plugins:
+    execution_harness:
+      enabled: true
+      isolation_mode: snapshot
+      auto_lint: true
+      auto_test: true
+      max_repair_attempts: 3
+      rollback_on_failure: true
+    llm_router:
+      enabled: true
+      strategy: priority
+      auto_refresh_catalog: false
+      circuit_breaker_threshold: 3
+      expose_openai_proxy: true
+    persistent_memory:
+      enabled: true
+      sqlite_fts: true
+      auto_compress: true
+      compress_after_turns: 8
+      track_file_graph: true
+      redact_private: true
+    web_reach:
+      enabled: true
+      use_jina_reader: true
+      use_github_api: true
+      use_ddg_search: true
+    subagents:
+      enabled: true
+      enabled_roles: ["architect", "reviewer", "debugger", "tester", "security"]
+      default_pipeline: feature
+    project_autoconfig:
+      enabled: true
+      auto_load_project_rules: true
+    code_inheritance:
+      enabled: true
+      auto_inherit_on_write: true
+      preserve_base_classes: true
+      auto_self_repair: true
+      max_self_repair_rounds: 3
+      save_lineage_snapshots: true
   history_processors:
     - type: image_parsing
     - type: last_n_observations

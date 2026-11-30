@@ -16,9 +16,13 @@ dist/
 # VortexCode runtime state, logs & user data
 .vortex_memory/
 .vortex_attachments/
+.vortex_verify/
 trajectories/
 
 # Archives & OS metadata
 *.zip
 .DS_Store
 Thumbs.db
+.pytest_cache/
+VortexCode-Release.zip
+создай/

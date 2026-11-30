@@ -4,6 +4,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 export PYTHONIOENCODING=utf-8
+export PYTHONPATH="$SCRIPT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
 VENV_PY="$SCRIPT_DIR/.venv/bin/python"
 if [ ! -x "$VENV_PY" ]; then

@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """
-VortexCode — Центральный файл запуска (Root Entrypoint).
+VortexCode — thin root launcher.
 
-Запускает:
-1. Интерактивную терминальную оболочку (TUI Shell) + фоновый Клиент-Порт (:8765)
-2. Либо только сервер Клиент-Порта (`python main.py server --port 8765`)
-3. Либо одиночный прогон задачи (`python main.py run -m cybersec -a <файл> -p "<задача>"`)
+Source layout:
+    src/vortexcode/launcher/  — startup orchestration
+    src/vortexcode/           — application modules
+
+This file only prepares import paths and delegates to the launcher.
 """
 
 import sys
 from pathlib import Path
 
-# Добавляем корневую директорию проекта в sys.path
 ROOT_DIR = Path(__file__).resolve().parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+SRC_DIR = ROOT_DIR / "src"
+for _path in (ROOT_DIR, SRC_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
-from vortexcode.__main__ import main
+from vortexcode.launcher.cli import main
 
 if __name__ == "__main__":
     main()

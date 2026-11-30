@@ -1,0 +1,37 @@
+tools:
+  web_search:
+    signature: "web_search <query>"
+    docstring: "Searches the web using Agent-Reach fallback backends (DuckDuckGo HTML / Jina / GitHub) without API keys."
+    arguments:
+      - name: query
+        type: string
+        description: "Search query"
+        required: true
+  web_read:
+    signature: "web_read <url>"
+    docstring: "Fetches a documentation or article URL and extracts clean noise-free Markdown."
+    arguments:
+      - name: url
+        type: string
+        description: "HTTP or HTTPS URL to read"
+        required: true
+  gh_issue:
+    signature: "gh_issue <owner/repo#number_or_url>"
+    docstring: "Fetches a GitHub issue or PR along with labels and comments as clean Markdown."
+    arguments:
+      - name: spec
+        type: string
+        description: "GitHub issue spec (owner/repo#123 or URL)"
+        required: true
+  gh_search:
+    signature: "gh_search <query>"
+    docstring: "Searches GitHub issues and repositories for relevant solutions."
+    arguments:
+      - name: query
+        type: string
+        description: "GitHub search query"
+        required: true
+  reach_doctor:
+    signature: "reach_doctor"
+    docstring: "Checks health of all Agent-Reach web/GitHub backends."
+    arguments: []

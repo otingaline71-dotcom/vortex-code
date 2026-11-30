@@ -1,0 +1,41 @@
+tools:
+  delegate:
+    signature: "delegate <architect|reviewer|debugger|tester|security> <task>"
+    docstring: "Delegates a focused task to a specialized subagent role and posts its findings to the shared Blackboard."
+    arguments:
+      - name: role
+        type: string
+        description: "Subagent role name"
+        required: true
+      - name: task
+        type: string
+        description: "Task description for the subagent"
+        required: true
+  orchestrate:
+    signature: "orchestrate <feature|bugfix|security_audit|review> [<task>]"
+    docstring: "Runs a coordinated multi-agent pipeline (ECC + Strix pattern) across multiple specialist roles."
+    arguments:
+      - name: pipeline
+        type: string
+        description: "Pipeline name"
+        required: true
+      - name: task
+        type: string
+        description: "Task description"
+        required: false
+  list_roles:
+    signature: "list_roles"
+    docstring: "Lists available subagent roles, permissions, and orchestration pipelines."
+    arguments: []
+  project_scan:
+    signature: "project_scan"
+    docstring: "Scans the workspace stack (languages, frameworks, test runners, linters) in read-only mode."
+    arguments: []
+  project_setup:
+    signature: "project_setup [--force]"
+    docstring: "Auto-generates `.vortex_project.yaml` and `.vortex_memory/PROJECT_RULES.md` for the repository."
+    arguments:
+      - name: flags
+        type: string
+        description: "Optional --force flag to overwrite existing setup"
+        required: false

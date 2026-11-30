@@ -1,0 +1,25 @@
+tools:
+  mem_search:
+    signature: "mem_search <query>"
+    docstring: "Searches long-term SQLite FTS5 memory for past observations, bugfixes, and architectural decisions."
+    arguments:
+      - name: query
+        type: string
+        description: "Keywords to search in persistent memory"
+        required: true
+  mem_decision:
+    signature: "mem_decision <title> | <rationale>"
+    docstring: "Records an architectural or debugging decision into long-term project memory."
+    arguments:
+      - name: decision
+        type: string
+        description: "Title and rationale separated by |"
+        required: true
+  mem_graph:
+    signature: "mem_graph"
+    docstring: "Shows the file change and dependency graph across sessions."
+    arguments: []
+  mem_compress:
+    signature: "mem_compress"
+    docstring: "Compresses the active session turns, decisions, and file edits into a compact summary."
+    arguments: []

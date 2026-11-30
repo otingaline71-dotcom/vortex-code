@@ -1,5 +1,6 @@
 @echo off
 chcp 65001 >nul
 set PYTHONIOENCODING=utf-8
-cd /d "C:\Users\1\Documents\таримнальный харнес агент"
+cd /d "%~dp0"
+set "PYTHONPATH=%~dp0src;%PYTHONPATH%"
 python -m vortexcode %*

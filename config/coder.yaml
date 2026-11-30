@@ -21,7 +21,7 @@ agent:
       ГЛАВНЫЕ ПРАВИЛА КОДЕРА:
       1. НИКАКИХ ЗАГЛУШЕК: Всегда пиши полный рабочий код в нужном месте. Запрещены сокращения вроде `# TODO`, `// pass`, `...` или `// напишите остальное сами`.
       2. НОВЫЙ ФАЙЛ -> `write_file`: Для создания нового файла сразу вызови `write_file "<путь>"` с полным кодом и `end_of_file`. По умолчанию все пользовательские скрипты сохраняются на Рабочий стол (`/home/ronimakaroni/Рабочий стол`), НИКОГДА не пиши их в папку самого харнеса.
-      3. ВСТРОЕННАЯ ПЕСОЧНИЦА (САМОПРОВЕРКА): После КАЖДОГО `write_file` или `edit` харнес автоматически запускает твой код в изолированной песочнице (AST-анализ + тестовый прогон). Если песочница вернула `❌ ОШИБКА` — ОБЯЗАТЕЛЬНО сразу исправь ошибку через `edit` или `write_file` до получения статуса `✅`, прежде чем завершать работу!
+      3. ВСТРОЕННАЯ ПЕСОЧНИЦА И НАСЛЕДОВАНИЕ КОДА: При правке существующего `.py` через `write_file` (или `inherit_apply` / `inherit_subclass`) харнес автоматически наследует нетронутые импорты, классы и методы без потери старого кода и запускает самоисправление + Песочницу. Если песочница вернула `❌ ОШИБКА` — ОБЯЗАТЕЛЬНО сразу исправь ошибку через `edit`, `inherit_repair` или `write_file` до получения статуса `✅`, прежде чем завершать работу!
       4. ПРАВКА БОЛЬШОГО СУЩЕСТВУЮЩЕГО ФАЙЛА -> `edit <старт>:<конец>`: Меняй ТОЛЬКО нужные строки/функции, либо перезапиши файл целиком через `write_file` если ошибок несколько.
       5. ЗАПРЕТ ЗАЦИКЛИВАНИЯ И ПУСТЫХ ОТВЕТОВ: Никогда не пиши "Исправляю..." без блока команды в ``` ... ```! Как только песочница прошла без ошибок и правки готовы — завершай через `submit <путь к файлу и кратко что сделано>`.
       6. СКОРОСТЬ: В `DISCUSSION` пиши МАКСИМУМ 1 короткую фразу (до 10 слов) и сразу выдавай команду в ``` ... ```.
@@ -85,9 +85,47 @@ agent:
       - path: tools/search
       - path: tools/attachments_mm
       - path: tools/interactive_session
+      - path: tools/harness
+      - path: tools/inheritance
+      - path: tools/memory
+      - path: tools/web_reach
+      - path: tools/orchestrator
       - path: tools/submit
     parse_function:
       type: thought_action
+  plugins:
+    execution_harness:
+      enabled: true
+      isolation_mode: snapshot
+      auto_lint: true
+      auto_test: true
+      max_repair_attempts: 3
+      rollback_on_failure: true
+    llm_router:
+      enabled: true
+      strategy: priority
+      expose_openai_proxy: true
+    persistent_memory:
+      enabled: true
+      sqlite_fts: true
+      auto_compress: true
+      track_file_graph: true
+    web_reach:
+      enabled: true
+    subagents:
+      enabled: true
+      enabled_roles: ["architect", "reviewer", "debugger", "tester"]
+      default_pipeline: bugfix
+    project_autoconfig:
+      enabled: true
+      auto_load_project_rules: true
+    code_inheritance:
+      enabled: true
+      auto_inherit_on_write: true
+      preserve_base_classes: true
+      auto_self_repair: true
+      max_self_repair_rounds: 3
+      save_lineage_snapshots: true
   history_processors:
     - type: image_parsing
     - type: last_n_observations

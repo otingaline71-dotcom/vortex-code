@@ -19,9 +19,30 @@ dependencies = [
     "prompt_toolkit>=3.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "ruff>=0.5",
+]
+
 [project.scripts]
-vortex = "vortexcode.__main__:main"
-vortexcode = "vortexcode.__main__:main"
+vortex = "vortexcode.launcher.cli:main"
+vortexcode = "vortexcode.launcher.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
+where = ["src"]
 include = ["vortexcode*"]
+
+[tool.setuptools.package-data]
+vortexcode = [
+    "inspector/*.html",
+    "inspector/*.css",
+    "inspector/*.js",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -1,0 +1,63 @@
+tools:
+  inherit_apply:
+    signature: "inherit_apply <file_path>\n<code_overrides>\nend_of_file"
+    end_name: end_of_file
+    docstring: "Inherits all untouched imports, constants, functions, classes, and methods from the existing file while applying only the provided overrides and deterministic AST self-repair."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Target Python file path"
+        required: true
+      - name: code_overrides
+        type: string
+        description: "New or overridden classes, methods, or functions"
+        required: true
+  inherit_subclass:
+    signature: "inherit_subclass <file_path> <BaseClass> [<ChildClass>]\n<methods>\nend_of_file"
+    end_name: end_of_file
+    docstring: "Keeps <BaseClass> 100% untouched and creates or updates subclass <ChildClass>(<BaseClass>) with automatic self-repair."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Target Python file path"
+        required: true
+      - name: base_class
+        type: string
+        description: "Existing base class name"
+        required: true
+      - name: child_class
+        type: string
+        description: "Subclass name (default: <BaseClass>V2)"
+        required: false
+      - name: methods
+        type: string
+        description: "Subclass methods or class definition"
+        required: true
+  inherit_repair:
+    signature: "inherit_repair [<file_path>]"
+    docstring: "Runs deterministic AST self-repair (missing imports, duplicates, parent method recovery) and verifies the file."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Target Python file (default: open_file)"
+        required: false
+  inherit_history:
+    signature: "inherit_history [<file_path>]"
+    docstring: "Shows saved inheritance generation lineage for a file or workspace."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Optional file path"
+        required: false
+  inherit_rollback:
+    signature: "inherit_rollback <file_path> [<generation>]"
+    docstring: "Restores a file to a previous healthy parent generation."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Target file path"
+        required: true
+      - name: generation
+        type: integer
+        description: "Generation number to restore"
+        required: false

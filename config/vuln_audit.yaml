@@ -50,6 +50,31 @@ agent:
       - path: tools/submit
     parse_function:
       type: thought_action
+  plugins:
+    execution_harness:
+      enabled: true
+      isolation_mode: snapshot
+      auto_lint: true
+      auto_test: true
+    llm_router:
+      enabled: true
+      strategy: priority
+    persistent_memory:
+      enabled: true
+      sqlite_fts: true
+    web_reach:
+      enabled: true
+    subagents:
+      enabled: true
+      enabled_roles: ["security", "reviewer", "tester"]
+      default_pipeline: security_audit
+    project_autoconfig:
+      enabled: true
+      auto_load_project_rules: true
+    code_inheritance:
+      enabled: true
+      auto_inherit_on_write: true
+      auto_self_repair: true
   history_processors:
     - type: image_parsing
     - type: last_n_observations

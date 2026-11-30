@@ -1,0 +1,38 @@
+tools:
+  apply_patch:
+    signature: "apply_patch\n<unified_diff>\nend_of_patch"
+    end_name: end_of_patch
+    docstring: "Applies a unified diff patch with automatic snapshot rollback on error and runs workspace lint/tests."
+    arguments:
+      - name: unified_diff
+        type: string
+        description: "Unified diff patch to apply"
+        required: true
+  run_tests:
+    signature: "run_tests [<custom_command>]"
+    docstring: "Runs auto-detected project linters and tests (pytest/unittest/npm test) or a custom test command."
+    arguments:
+      - name: custom_command
+        type: string
+        description: "Optional custom test command"
+        required: false
+  harness_verify:
+    signature: "harness_verify [<file_path>]"
+    docstring: "Runs ExecutionHarness verification (AST lint + test suite) and records trace telemetry."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Optional file path to scope verification"
+        required: false
+  harness_rollback:
+    signature: "harness_rollback"
+    docstring: "Rolls back the workspace to the last ExecutionHarness checkpoint."
+    arguments: []
+  harness_trace:
+    signature: "harness_trace [<run_id>]"
+    docstring: "Displays recent ExecutionHarness runs or step-by-step trace events for a specific run_id."
+    arguments:
+      - name: run_id
+        type: string
+        description: "Optional trace run_id"
+        required: false
