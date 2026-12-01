@@ -86,7 +86,8 @@ CYBER_LOGO = r"""[bold bright_cyan]┏━━━━━━━━━━━━━━
 [bold bright_magenta]  ╚████╔╝ ╚██████╔╝██║  ██║   ██║   ███████╗██╔╝ ██╗[/bold bright_magenta] [bold bright_cyan]╚██████╗╚██████╔╝██████╔╝███████╗[/bold bright_cyan]
 [bold bright_magenta]   ╚═══╝   ╚═════╝ ╚═╝  ╚═╝   ╚═╝   ╚══════╝╚═╝  ╚═╝[/bold bright_magenta] [bold bright_cyan] ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝[/bold bright_cyan]
 [bold bright_magenta]┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛[/bold bright_magenta]
-  [bold cyan]▸ [white]Alt+E /expand[/white] раскрыть код[/bold cyan]  [dim]•[/dim]  [bold green]▸ [white]/paste[/white] длинный код[/bold green]  [dim]•[/dim]  [bold yellow]▸ [white]Esc[/white] стоп[/bold yellow]  [dim]•[/dim]  [bold magenta]▸ [white]/help[/white] команды[/bold magenta]"""
+  [bold cyan]▸ [white]Alt+E /expand[/white] раскрыть код[/bold cyan]  [dim]•[/dim]  [bold green]▸ [white]/paste[/white] длинный код[/bold green]  [dim]•[/dim]  [bold yellow]▸ [white]Esc[/white] стоп[/bold yellow]  [dim]•[/dim]  [bold magenta]▸ [white]/help[/white] команды[/bold magenta]
+  [dim]GitHub: https://github.com/otingaline71-dotcom/vortex-code[/dim]"""
 
 
 def play_boot_animation(port: int, colab_url: str | None) -> None:

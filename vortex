@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
+# VortexCode entrypoint — delegates to the universal bootstrapper.
+set -e
+
 TARGET="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd "$(dirname "$TARGET")" && pwd)"
-export PYTHONIOENCODING=utf-8
-export PYTHONPATH="$SCRIPT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 cd "$SCRIPT_DIR"
-exec "$SCRIPT_DIR/.venv/bin/python" -m vortexcode "$@"
+
+if command -v python3 >/dev/null 2>&1; then
+    exec python3 "$SCRIPT_DIR/VortexCode.py" "$@"
+else
+    exec python "$SCRIPT_DIR/VortexCode.py" "$@"
+fi

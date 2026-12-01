@@ -57,10 +57,24 @@ Client Port-сервер + runtime (плагины, память, harness) + и�
 
 ## 🚀 Установка и быстрый старт
 
+### Одна команда — любая ОС (рекомендуется)
+
+`VortexCode.py` — универсальный однофайловый launcher. При первом запуске он
+сам находит проект, создаёт/чинит `.venv`, устанавливает все зависимости из
+`requirements.txt` и запускает агент. Повторные запуски мгновенные.
+
+```bash
+python VortexCode.py              # полный запуск (TUI + Client Port)
+python VortexCode.py doctor       # диагностика
+python VortexCode.py --reinstall  # принудительно переустановить зависимости
+```
+
+Windows: двойной клик по `START_VORTEX.cmd` (или `vortex.cmd`).
+
 ### Linux / macOS
 ```bash
-git clone https://github.com/<your-username>/vortexcode.git
-cd vortexcode
+git clone https://github.com/otingaline71-dotcom/vortex-code.git
+cd vortex-code
 chmod +x START_VORTEX.sh vortex
 ./START_VORTEX.sh
 ```
@@ -77,8 +91,8 @@ vortex
 
 ### Windows
 ```bat
-git clone https://github.com/<your-username>/vortexcode.git
-cd vortexcode
+git clone https://github.com/otingaline71-dotcom/vortex-code.git
+cd vortex-code
 pip install -r requirements.txt
 pip install -e .
 START_VORTEX.cmd

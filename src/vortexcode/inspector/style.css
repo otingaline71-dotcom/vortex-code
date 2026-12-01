@@ -484,3 +484,21 @@ textarea {
   font-size: 12.5px;
   padding: 8px 0;
 }
+
+.github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #24324a);
+  background: linear-gradient(135deg, rgba(34,211,238,.14), rgba(139,92,246,.18));
+  color: var(--text, #e6f7ff);
+  font-weight: 700;
+  text-decoration: none;
+  transition: transform .15s ease, box-shadow .15s ease;
+}
+.github-link:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 22px rgba(34,211,238,.22);
+}
