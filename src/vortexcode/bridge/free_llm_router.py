@@ -32,6 +32,13 @@ CATALOG_CACHE_FILE = REPO_ROOT / ".vortex_memory" / "free_llm_catalog_cache.json
 
 VALID_STRATEGIES = ("priority", "latency_weighted", "least_used", "round_robin")
 
+# Fast-failover tuning: never let one dead provider stall the whole agent.
+_CONNECT_TIMEOUT = 5.0
+_STREAM_READ_TIMEOUT = 12.0
+_JSON_READ_TIMEOUT = 20.0
+_TOTAL_BUDGET_SECONDS = 75.0
+_MAX_ATTEMPTS_PER_PROVIDER = 2
+
 _STATE_LOCK = threading.Lock()
 _HTTP_SESSION = requests.Session()
 _HTTP_SESSION.headers.update(
@@ -356,7 +363,7 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
         url="https://text.pollinations.ai/v1/chat/completions",
         auth_mode="none",
         env_key="POLLINATIONS_API_KEY",
-        priority=18,
+        priority=8,
         context_window=128000,
         max_tokens=4096,
         tier=3,
@@ -368,7 +375,7 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
         url="https://gen.pollinations.ai/v1/chat/completions",
         auth_mode="none",
         env_key="POLLINATIONS_API_KEY",
-        priority=19,
+        priority=9,
         context_window=400000,
         max_tokens=8192,
         tier=3,
@@ -1153,6 +1160,13 @@ class FreeLLMRouter:
         else:
             ready_nodes.sort(key=lambda n: (n.tier, n.priority))
 
+        # Sticky last successful node: next messages start on a node that just worked.
+        if pref_node is None and self._last_active_node_id:
+            for i, node in enumerate(ready_nodes):
+                if node.id == self._last_active_node_id:
+                    ready_nodes = [ready_nodes[i]] + ready_nodes[:i] + ready_nodes[i + 1 :]
+                    break
+
         # Put cooldown nodes at the very end as last-resort fallback if everything else is exhausted
         ordered = ready_nodes + cooldown_nodes
         if pref_node is not None and pref_node in ordered:
@@ -1242,7 +1256,7 @@ class FreeLLMRouter:
             headers=headers,
             json=payload,
             stream=use_stream,
-            timeout=(8, 45 if use_stream else 60),
+            timeout=(_CONNECT_TIMEOUT, _STREAM_READ_TIMEOUT if use_stream else _JSON_READ_TIMEOUT),
         )
         resp.encoding = "utf-8"
 
@@ -1416,10 +1430,21 @@ class FreeLLMRouter:
             raise RuntimeError("Нет доступных бесплатных LLM-узлов в каталоге.")
 
         errors: list[str] = []
-        total = len(candidates)
+        deadline = time.monotonic() + _TOTAL_BUDGET_SECONDS
+        failed_providers: set[str] = set()
+        provider_attempts: dict[str, int] = {}
         for idx, node in enumerate(candidates):
             if stop_event is not None and stop_event.is_set():
                 raise KeyboardInterrupt()
+            if time.monotonic() >= deadline:
+                errors.append("общий таймаут пула")
+                break
+            if node.provider in failed_providers:
+                continue
+            if provider_attempts.get(node.provider, 0) >= _MAX_ATTEMPTS_PER_PROVIDER:
+                failed_providers.add(node.provider)
+                continue
+            provider_attempts[node.provider] = provider_attempts.get(node.provider, 0) + 1
 
             key_attempts = max(1, len(self._get_api_keys(node.env_key))) if node.env_key else 1
             last_exc: Exception | None = None
@@ -1464,18 +1489,28 @@ class FreeLLMRouter:
             cd_sec, cd_reason = self._classify_error_cooldown(last_exc)
             self._mark_cooldown(node.id, cd_sec, cd_reason)
             errors.append(f"{node.id}: {cd_reason}")
-            if idx + 1 < total:
-                nxt = candidates[idx + 1]
+            # A network/timeout/rate-limit failure is provider-wide: skip its sibling models
+            # so one dead provider (e.g. several Kilo Code nodes) cannot stall the request.
+            if "HTTP 404" not in cd_reason and "Модель не найдена" not in cd_reason:
+                failed_providers.add(node.provider)
+
+            nxt = next((n for n in candidates[idx + 1 :] if n.provider not in failed_providers), None)
+            if nxt is not None:
                 self._record_failover(node.id, nxt.id, cd_reason)
                 notice = (
-                    f"⚡ [Лимит/сбой API ({cd_reason}) на {node.provider}/{node.model} "
-                    f"-> мгновенное переключение на {nxt.provider}/{nxt.model}]"
+                    f"⚡ [Сбой API ({cd_reason}) на {node.provider}/{node.model} "
+                    f"-> переключение на {nxt.provider}/{nxt.model}]"
                 )
                 if on_status:
                     on_status(notice)
             continue
 
-        raise RuntimeError("Все бесплатные LLM API временно исчерпали лимиты: " + " | ".join(errors[:6]))
+        detail = " | ".join(errors[:6]) if errors else "нет ответа"
+        raise RuntimeError(
+            "Все бесплатные LLM API недоступны или исчерпаны (" + detail + "). "
+            "Добавьте бесплатный ключ: /apikey groq <ключ> (или gemini / openrouter), "
+            "либо подключите Colab: /colab <url>."
+        )
 
 
 _DEFAULT_ROUTER: FreeLLMRouter | None = None
