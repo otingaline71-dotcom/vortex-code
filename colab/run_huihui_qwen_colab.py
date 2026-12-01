@@ -15,10 +15,16 @@ GGUF Repos:
 
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
+
+if sys.platform not in ("linux", "linux2"):
+    print("[VortexCode] Этот скрипт рассчитан на Google Colab / Linux (Ollama + cloudflared).")
+    raise SystemExit(1)
 
 BASE_MODEL_NAME = "huihui-ai/Huihui-Qwen3.8-27B-Coder390-EfficientThink-abliterated"
 # Рекомендуемый GGUF репозиторий с готовыми одиночными квантами:
@@ -90,12 +96,13 @@ def start_ollama_and_pull() -> str:
         f"PARAMETER repeat_last_n 256\n"
         f'SYSTEM "{coder_system}"\n'
     )
-    with open("/tmp/Modelfile.coder", "w", encoding="utf-8") as f:
+    modelfile_path = os.path.join(tempfile.gettempdir(), "Modelfile.coder")
+    with open(modelfile_path, "w", encoding="utf-8") as f:
         f.write(modelfile)
 
     print("[*] Регистрация алиасов `huihui-coder` и `huihui-qwen` (режим КОДЕР)...")
-    subprocess.run(["ollama", "create", "huihui-coder", "-f", "/tmp/Modelfile.coder"])
-    subprocess.run(["ollama", "create", "huihui-qwen", "-f", "/tmp/Modelfile.coder"])
+    subprocess.run(["ollama", "create", "huihui-coder", "-f", modelfile_path])
+    subprocess.run(["ollama", "create", "huihui-qwen", "-f", modelfile_path])
 
     try:
         import requests as _req
@@ -114,8 +121,9 @@ def start_ollama_and_pull() -> str:
 
 def start_tunnel_and_terminal(model_alias: str) -> None:
     print(f"[*] Открытие Cloudflare туннеля к порту {COLAB_MODEL_PORT}...")
+    cloudflared = shutil.which("cloudflared") or "/usr/local/bin/cloudflared"
     proc = subprocess.Popen(
-        ["/usr/local/bin/cloudflared", "tunnel", "--url", f"http://127.0.0.1:{COLAB_MODEL_PORT}"],
+        [cloudflared, "tunnel", "--url", f"http://127.0.0.1:{COLAB_MODEL_PORT}"],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

@@ -115,17 +115,20 @@ def install_trycloudflare_dns_fallback() -> None:
 install_trycloudflare_dns_fallback()
 
 
-def _read_linux_clipboard() -> str:
-    """Read clipboard text on Linux (Wayland wl-paste, X11 xclip/xsel, or tkinter fallback)."""
+def _read_clipboard_posix() -> str:
+    """Read clipboard text on macOS (pbpaste) or Linux (Wayland/X11) with a tkinter fallback."""
     commands: list[list[str]] = []
-    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
-        commands.append(["wl-paste", "--no-newline"])
+    if sys.platform == "darwin" and shutil.which("pbpaste"):
+        commands.append(["pbpaste"])
+    if shutil.which("wl-paste"):
+        if os.environ.get("WAYLAND_DISPLAY"):
+            commands.insert(0, ["wl-paste", "--no-newline"])
+        else:
+            commands.append(["wl-paste", "--no-newline"])
     if shutil.which("xclip"):
         commands.append(["xclip", "-selection", "clipboard", "-o"])
     if shutil.which("xsel"):
         commands.append(["xsel", "-ob"])
-    if not os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
-        commands.append(["wl-paste", "--no-newline"])
 
     for cmd in commands:
         try:
@@ -136,31 +139,32 @@ def _read_linux_clipboard() -> str:
                 timeout=1.0,
                 encoding="utf-8",
                 errors="replace",
+                check=False,
             )
             if proc.returncode == 0 and proc.stdout:
                 return proc.stdout
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             continue
 
-    if os.environ.get("DISPLAY"):
-        try:
-            import tkinter as tk
+    # tkinter works on Windows, macOS and X11 (also under XWayland) when available.
+    try:
+        import tkinter as tk
 
-            root = tk.Tk()
-            try:
-                root.withdraw()
-                return str(root.clipboard_get() or "")
-            finally:
-                root.destroy()
-        except Exception:
-            pass
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            return str(root.clipboard_get() or "")
+        finally:
+            root.destroy()
+    except Exception:
+        pass
     return ""
 
 
 def read_windows_clipboard() -> str:
-    """Reads text from system Clipboard (Linux Wayland/X11 or Windows Win32 ctypes)."""
+    """Reads text from the system clipboard on Windows, macOS and Linux."""
     if sys.platform != "win32":
-        return _read_linux_clipboard()
+        return _read_clipboard_posix()
     try:
         CF_UNICODETEXT = 13
         user32 = ctypes.windll.user32

@@ -945,18 +945,23 @@ class SandboxVerifier:
             existing_pp = env.get("PYTHONPATH", "")
             env["PYTHONPATH"] = str(tmp_path) + (os.pathsep + existing_pp if existing_pp else "")
 
+            session_kwargs: dict[str, object] = {}
+            if os.name == "nt":
+                session_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                session_kwargs["start_new_session"] = True
             try:
                 proc = subprocess.run(
                     [sys.executable, str(file_path)],
                     cwd=str(file_path.parent),
                     env=env,
                     stdin=subprocess.DEVNULL,
-                    start_new_session=True,
                     capture_output=True,
                     text=True,
                     timeout=timeout,
                     encoding="utf-8",
                     errors="replace",
+                    **session_kwargs,
                 )
             except subprocess.TimeoutExpired:
                 return None, "[Sandbox Timeout: скрипт продолжает работать в цикле (ошибок запуска не обнаружено)]", None

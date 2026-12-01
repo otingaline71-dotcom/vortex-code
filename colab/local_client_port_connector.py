@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -29,26 +30,49 @@ for _s in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-for _cand_root in (
-    Path(__file__).resolve().parent.parent,
-    Path.home() / "Загрузки" / "Telegram Desktop" / "таримнальный харнес агент",
-    Path("/mnt/Data/Загрузки/Telegram Desktop/таримнальный харнес агент"),
-):
-    if (_cand_root / "vortexcode").is_dir() and str(_cand_root) not in sys.path:
-        sys.path.insert(0, str(_cand_root))
-        break
+def _candidate_roots() -> list[Path]:
+    """Portable project roots: VORTEX_HOME, this repo, current dir, home."""
+    roots: list[Path] = []
+    env_home = os.environ.get("VORTEX_HOME")
+    if env_home:
+        roots.append(Path(env_home).expanduser())
+    roots.extend(
+        [
+            Path(__file__).resolve().parent.parent,
+            Path.cwd(),
+            Path.home(),
+        ]
+    )
+    return roots
+
+
+for _cand_root in _candidate_roots():
+    for _pkg_root in (_cand_root, _cand_root / "src"):
+        if (_pkg_root / "vortexcode").is_dir() and str(_pkg_root) not in sys.path:
+            sys.path.insert(0, str(_pkg_root))
+            break
+    else:
+        continue
+    break
 
 from vortexcode.bridge.free_llm_router import get_free_router  # noqa: E402
 
 
 def _get_vortex_state_candidates() -> list[Path]:
-    return [
-        Path.home() / "Загрузки" / "Telegram Desktop" / "таримнальный харнес агент" / ".vortex_memory" / "colab_url.json",
-        Path("/mnt/Data/Загрузки/Telegram Desktop/таримнальный харнес агент/.vortex_memory/colab_url.json"),
-        Path(__file__).resolve().parent.parent / ".vortex_memory" / "colab_url.json",
-        Path.cwd() / ".vortex_memory" / "colab_url.json",
-        Path.home() / ".vortex_memory" / "colab_url.json",
-    ]
+    """Locate `.vortex_memory/colab_url.json` on any OS without hardcoded paths."""
+    candidates: list[Path] = []
+    env_mem = os.environ.get("VORTEX_MEMORY_DIR")
+    if env_mem:
+        candidates.append(Path(env_mem).expanduser() / "colab_url.json")
+    project_root = Path(__file__).resolve().parent.parent
+    candidates.extend(
+        [
+            project_root / ".vortex_memory" / "colab_url.json",
+            Path.cwd() / ".vortex_memory" / "colab_url.json",
+            Path.home() / ".vortex_memory" / "colab_url.json",
+        ]
+    )
+    return candidates
 
 
 def _save_vortex_colab_url(colab_url: str, model: str) -> None:

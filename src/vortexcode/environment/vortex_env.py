@@ -81,7 +81,7 @@ def get_default_desktop_dir() -> Path:
     except Exception:
         pass
 
-    desk_name = "Рабочий стол" if sys.platform != "win32" else "Desktop"
+    desk_name = "Desktop" if sys.platform in ("win32", "darwin") else "Рабочий стол"
     desk = (Path.home() / desk_name).resolve()
     try:
         desk.mkdir(parents=True, exist_ok=True)
@@ -1788,6 +1788,11 @@ class VortexEnv:
             command = command[5:].strip()
         env = os.environ.copy()
         env.update(self.env_vars)
+        session_kwargs: dict[str, object] = {}
+        if os.name == "nt":
+            session_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            session_kwargs["start_new_session"] = True
         try:
             proc = subprocess.run(
                 command,
@@ -1795,12 +1800,13 @@ class VortexEnv:
                 env=env,
                 shell=True,
                 stdin=subprocess.DEVNULL,
-                start_new_session=True,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
                 encoding="utf-8",
                 errors="replace",
+                check=False,
+                **session_kwargs,
             )
             out = (proc.stdout or "") + (proc.stderr or "")
             out = re.sub(

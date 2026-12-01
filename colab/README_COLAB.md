@@ -1,6 +1,6 @@
 # ☁️ Google Colab — Модель `Huihui-Qwen3.8-27B-Coder390-EfficientThink-abliterated`
 
-Все файлы и блокноты для запуска модели **Huihui-Qwen3.8-27B-Coder390** ([HuggingFace](https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-Coder390-EfficientThink-abliterated)) собраны в этой папке (`/home/ronimakaroni/Документы/гугл колаб` и `colab/`).
+Все файлы и блокноты для запуска модели **Huihui-Qwen3.8-27B-Coder390** ([HuggingFace](https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-Coder390-EfficientThink-abliterated)) собраны в папке `colab/` этого репозитория.
 
 ---
 

@@ -8,6 +8,7 @@ interactive sessions, attachments, and shell execution).
 
 from __future__ import annotations
 
+import os
 import re
 from functools import cached_property
 from pathlib import Path
@@ -24,6 +25,20 @@ from vortexcode.tools.parsing import (
     ParseFunction,
     ThoughtActionParser,
 )
+
+
+def _default_env_variables() -> dict[str, Any]:
+    """Cross-platform pager/terminal environment (``more`` on Windows, ``cat`` elsewhere)."""
+    pager = "more" if os.name == "nt" else "cat"
+    return {
+        "WINDOW": 100,
+        "OVERLAP": 2,
+        "PAGER": pager,
+        "MANPAGER": pager,
+        "GIT_PAGER": pager,
+        "PIP_PROGRESS_BAR": "off",
+        "TQDM_DISABLE": "1",
+    }
 
 
 class ToolFilterConfig(BaseModel):
@@ -70,17 +85,7 @@ class ToolConfig(BaseModel):
     filter: ToolFilterConfig = Field(default_factory=ToolFilterConfig)
     bundles: list[Bundle] = Field(default_factory=list)
     propagate_env_variables: list[str] = Field(default_factory=list)
-    env_variables: dict[str, Any] = Field(
-        default_factory=lambda: {
-            "WINDOW": 100,
-            "OVERLAP": 2,
-            "PAGER": "cat",
-            "MANPAGER": "cat",
-            "GIT_PAGER": "cat",
-            "PIP_PROGRESS_BAR": "off",
-            "TQDM_DISABLE": "1",
-        }
-    )
+    env_variables: dict[str, Any] = Field(default_factory=_default_env_variables)
     registry_variables: dict[str, Any] = Field(default_factory=dict)
     submit_command: str = "submit"
     parse_function: ParseFunction = Field(default_factory=ThoughtActionParser)

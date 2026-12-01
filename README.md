@@ -71,6 +71,11 @@ python VortexCode.py --reinstall  # принудительно переуста�
 
 Windows: двойной клик по `START_VORTEX.cmd` (или `vortex.cmd`).
 
+Поддерживаются **Windows 10+, Linux и macOS**: каталог `Desktop`/`Рабочий стол`,
+путь к `.venv`, clipboard, пейджер и песочница определяются автоматически,
+без жёстко прописанных путей. Кросс-платформенная матрица тестов —
+в [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
 ### Linux / macOS
 ```bash
 git clone https://github.com/otingaline71-dotcom/vortex-code.git
