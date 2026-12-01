@@ -28,6 +28,16 @@ import time
 from pathlib import Path
 from typing import NoReturn
 
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+os.environ.setdefault("PYTHONUTF8", "1")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+
 MIN_PYTHON = (3, 10)
 REQUIRED_MODULES = (
     "pydantic",
