@@ -36,3 +36,51 @@ tools:
         type: string
         description: "Optional trace run_id"
         required: false
+  verify_output:
+    signature: "verify_output <file_path>"
+    docstring: "Verifies a generated report/export exists, is non-empty, and reports path, bytes, line count, and a short content preview (DOCS mode)."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Path to the generated .txt/.csv/.xlsx/.docx/.md/.json output file"
+        required: true
+  make_docx:
+    signature: "make_docx <file_path>\n<markdown>\nend_of_docx"
+    docstring: "Creates a Word .docx directly from Markdown (headings, bullets, pipe tables) without writing a Python script. Use for Word/report requests."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Target .docx path (Desktop/workspace)"
+        required: true
+      - name: markdown
+        type: string
+        description: "Markdown body: # headings, - bullets, | table | rows"
+        required: true
+  read_document:
+    signature: "read_document <file_path>"
+    docstring: "Extracts text from PDF, DOCX/XLSX/PPTX, ODT/ODS/ODP, RTF, TXT/MD, or reports Adobe binary metadata. Does not execute macros."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Path to the document file"
+        required: true
+  lean_check:
+    signature: "lean_check <file_path>"
+    docstring: "Runs Lean 4 (lean or lake env lean) on a .lean file and returns real compiler output. If lean/lake are absent, reports that honestly."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Path to a .lean file"
+        required: true
+  make_xlsx:
+    signature: "make_xlsx <file_path>\n<markdown>\nend_of_xlsx"
+    docstring: "Creates a real Excel .xlsx workbook from Markdown pipe tables. Use '## SheetName' for multiple sheets. Never write text/code into .xlsx."
+    arguments:
+      - name: file_path
+        type: string
+        description: "Target .xlsx path"
+        required: true
+      - name: markdown
+        type: string
+        description: "Markdown tables: ## SheetName, | col | col | rows"
+        required: true

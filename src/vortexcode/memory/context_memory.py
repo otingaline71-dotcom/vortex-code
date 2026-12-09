@@ -668,7 +668,7 @@ class AIMemoryManager:
             "программа", "программу", "проект", "проекта", "проекте", "задача", "ошибка", "ошибку",
             "работает", "тепер", "теперь", "потом", "меня", "тебя", "есть", "было", "будет", "через",
             "привет", "прив", "здравствуй", "здравствуйте", "здарова", "здорово", "хай", "хелло", "алло",
-            "добрый", "спасибо", "спс", "понял", "окей",
+            "добрый", "спасибо", "спс", "понял", "окей", "дела", "деле", "дело", "дел", "делаа",
             "the", "and", "for", "with", "this", "that", "from", "into", "your", "have", "make",
             "create", "write", "edit", "update", "fix", "add", "run", "test", "check", "show",
             "help", "please", "code", "file", "files", "script", "project", "error", "new",
@@ -831,6 +831,27 @@ class AIMemoryManager:
         att_files = {str(n).replace("\\", "/").split("/")[-1].lower() for n in (attached_names or []) if str(n).strip()}
         all_target_files = q_files | att_files
 
+        if not force:
+            q_low = (query or "").strip().lower()
+            correction = _re.match(
+                r"^(так|нет|не\b|а\b|но\b|я\s+же|это\s+не|не\s+то|почему|зачем|"
+                r"исправ|поправ|продолж|давай|передел|додел|повтори|нужен|нужна|нужно|надо|"
+                r"только|в\s+отдельн|верни|сделай\s+не|не\s+надо|отмен)",
+                q_low,
+            )
+            current_title = str(prev_chat.get("title") or "").lower()
+            q_words = {w for w in _re.findall(r"[a-zа-яё0-9_]{4,}", q_low)}
+            title_words = {w for w in _re.findall(r"[a-zа-яё0-9_]{4,}", current_title)}
+            overlap = q_words & title_words
+            if prev_chat.get("turns", 0) > 0 and (correction or overlap):
+                return {
+                    "action": "stay",
+                    "chat": prev_chat,
+                    "prev_chat": prev_chat,
+                    "reason": "продолжение текущей темы",
+                    "candidates": ranked[:5],
+                }
+
         if not all_target_files and not q_tokens and not force:
             return {
                 "action": "stay",
@@ -877,8 +898,15 @@ class AIMemoryManager:
             )
         )
         starts_follow_up = any(q_low.startswith(p) for p in follow_up_prefix) or has_continuation_cue
+        document_task = bool(
+            _re.search(
+                r"(docx|докс|длакс|word|ворд|excel|эксель|xlsx|pdf|архив|zip|отч[её]т|документ|презентац|слайд)",
+                q_low,
+            )
+        )
         looks_standalone = (
-            len(q_files) >= 1
+            document_task
+            or len(q_files) >= 1
             or (
                 len(q_tokens) >= 3
                 and not starts_follow_up
@@ -886,6 +914,8 @@ class AIMemoryManager:
             )
             or (len(query.strip()) >= 55 and len(q_tokens) >= 4 and not starts_follow_up)
         )
+        if document_task and not starts_follow_up:
+            looks_standalone = True
         prev_has_other_topic = (
             (prev_chat["turns"] >= 2 or prev_chat["files"] >= 1)
             and not prev_chat["file_hits"]

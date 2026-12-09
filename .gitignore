@@ -27,3 +27,6 @@ Thumbs.db
 .pytest_cache/
 VortexCode-Release.zip
 создай/
+
+# Local safety backups
+*.bak

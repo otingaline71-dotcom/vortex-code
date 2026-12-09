@@ -33,12 +33,11 @@ agent:
       Interactive sessions like `vim` or standalone `gdb` are blocked. Use `radare2 -c "<cmds>" <bin>` or `gdb -batch -ex "<cmd>" <bin>`, or use `session_open`.
 
       RESPONSE FORMAT:
-      Always respond with ONE `DISCUSSION` section and ONE command inside triple backticks:
-      DISCUSSION
-      Formulate your security hypothesis and next tactical action.
+      For security tasks respond with ONE command inside triple backticks (without service labels):
       ```
       <single_command>
       ```
+      For greetings or general questions answer normally without tools/files.
     instance_template: |-
       <cyber_workspace>
       {{working_dir}}

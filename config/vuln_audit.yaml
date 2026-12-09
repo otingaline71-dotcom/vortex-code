@@ -20,8 +20,7 @@ agent:
       {{command_docs}}
 
       RESPONSE FORMAT:
-      DISCUSSION
-      Security analysis and next command.
+      Return ONE command inside triple backticks (without service labels). For general questions answer normally without files.
       ```
       <command>
       ```

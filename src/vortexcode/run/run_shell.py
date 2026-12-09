@@ -11,7 +11,12 @@ Features:
 
 from __future__ import annotations
 
+import glob as glob_mod
+import json
+import os
+import platform
 import re
+import shlex
 import sys
 import threading
 
@@ -29,11 +34,12 @@ from rich import box
 from rich.console import Console
 from rich.markup import escape as rich_escape
 from rich.panel import Panel
-from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
+from rich.text import Text
 
 from vortexcode import REPO_ROOT, __version__
 from vortexcode.agent.agents import DefaultAgent
+from vortexcode.agent.conversation import is_conversational_request, is_new_file_request, suggested_filename
 from vortexcode.agent.problem_statement import (
     CyberTargetStatement,
     MultimodalAttachmentStatement,
@@ -76,52 +82,30 @@ _LAST_PASTE_EVENT_TS = 0.0
 _LAST_PASTE_EVENT_ID = 0
 _PASTE_TAG_RE = re.compile(r"\[📋\s*Вставлен код\s*#(\d+)\s*:[^\]]*\]")
 
-CYBER_LOGO = r"""[bold bright_cyan]┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓[/bold bright_cyan]
-[bold bright_cyan]┃[/bold bright_cyan]  [bold bright_yellow]⚡ VORTEXCODE NEURAL HARNESS[/bold bright_yellow]  [dim]│[/dim]  [bold bright_green]OPENCODE SWE + ENIGMA CYBERSEC[/bold bright_green]  [dim]│[/dim]  [bold magenta]🔋 COLAB 27B GPU[/bold magenta]
-[bold bright_cyan]┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫[/bold bright_cyan]
-[bold bright_cyan] ██╗   ██╗ ██████╗ ██████╗ ████████╗███████╗██╗  ██╗[/bold bright_cyan] [bold bright_magenta] ██████╗ ██████╗ ██████╗ ███████╗[/bold bright_magenta]
-[bold bright_cyan] ██║   ██║██╔═══██╗██╔══██╗╚══██╔══╝██╔════╝╚██╗██╔╝[/bold bright_cyan] [bold bright_magenta]██╔════╝██╔═══██╗██╔══██╗██╔════╝[/bold bright_magenta]
-[bold cyan] ██║   ██║██║   ██║██████╔╝   ██║   █████╗   ╚███╔╝ [/bold cyan] [bold magenta]██║     ██║   ██║██║  ██║█████╗  [/bold magenta]
-[bold cyan] ╚██╗ ██╔╝██║   ██║██╔══██╗   ██║   ██╔══╝   ██╔██╗ [/bold cyan] [bold magenta]██║     ██║   ██║██║  ██║██╔══╝  [/bold magenta]
-[bold bright_magenta]  ╚████╔╝ ╚██████╔╝██║  ██║   ██║   ███████╗██╔╝ ██╗[/bold bright_magenta] [bold bright_cyan]╚██████╗╚██████╔╝██████╔╝███████╗[/bold bright_cyan]
-[bold bright_magenta]   ╚═══╝   ╚═════╝ ╚═╝  ╚═╝   ╚═╝   ╚══════╝╚═╝  ╚═╝[/bold bright_magenta] [bold bright_cyan] ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝[/bold bright_cyan]
-[bold bright_magenta]┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛[/bold bright_magenta]
-  [bold cyan]▸ [white]Alt+E /expand[/white] раскрыть код[/bold cyan]  [dim]•[/dim]  [bold green]▸ [white]/paste[/white] длинный код[/bold green]  [dim]•[/dim]  [bold yellow]▸ [white]Esc[/white] стоп[/bold yellow]  [dim]•[/dim]  [bold magenta]▸ [white]/help[/white] команды[/bold magenta]
-  [dim]GitHub: https://github.com/otingaline71-dotcom/vortex-code[/dim]"""
 
 
-def play_boot_animation(port: int, colab_url: str | None) -> None:
-    console.print(CYBER_LOGO)
-    ep_raw = (colab_url or "").strip()
-    if not ep_raw or ep_raw.lower() in ("auto", "free", "pool"):
-        target_label = "🌐 Free LLM API Pool (Auto-Failover: DeepSeek-V4 / North-Mini-Code / Nemotron-550B / Codestral / GPT-5.6 / Qwen3.8)"
-    else:
-        target_label = f"Google Colab ({ep_raw})"
-    steps = [
-        "Загрузка ядра Agent-Computer Interface (ACI Harness)...",
-        "Инициализация памяти ИИ и файлового контекста (.vortex_memory/CONTEXT.md)...",
-        "Подключение модулей EnIGMA CyberSec (VulnScan, FlagScan, BinaryInspect)...",
-        f"Открытие локального шлюза Client Port (http://127.0.0.1:{port})...",
-        f"Подключение пула моделей: {target_label}...",
-    ]
-    with Progress(
-        SpinnerColumn(style="bright_cyan"),
-        TextColumn("[bold bright_green]🔋 ⚡[/bold bright_green]"),
-        BarColumn(bar_width=28, style="magenta", complete_style="bright_green"),
-        TextColumn("[bold bright_yellow]{task.percentage:>3.0f}%[/bold bright_yellow]"),
-        TextColumn("[bold cyan]{task.description}[/bold cyan]"),
+def play_boot_animation(
+    port: int,
+    colab_url: str | None,
+    mode: str | None = None,
+    workspace: Path | None = None,
+) -> None:
+    """Render the logo and hand off to the staged harness boot.
+
+    The first interactive boot plays the full 22–28 s animation and fastfetch card;
+    repeated in-session boots or non-TTY runs collapse to a quick probe.
+    """
+    from vortexcode.launcher.boot import boot_completed, run_harness_boot
+
+    if boot_completed():
+        return
+    run_harness_boot(
+        port=port,
+        colab_url=colab_url,
+        mode=mode,
+        workspace=workspace or Path.cwd(),
         console=console,
-        transient=True,
-    ) as progress:
-        task = progress.add_task("Запуск VortexCode...", total=len(steps))
-        for step_text in steps:
-            progress.update(task, description=step_text)
-            time.sleep(0.10)
-            progress.advance(task)
-    console.print(
-        f"[bold bright_green]✅ 🔋 ██████████╟⚡ 100%[/bold bright_green] [dim cyan]Ядро готово ({target_label})[/dim cyan]"
     )
-
 
 def start_background_client_port(workspace_dir: Path, host: str = "127.0.0.1", port: int = 8765):
     app = create_app(workspace_dir=workspace_dir, port=port)
@@ -131,7 +115,6 @@ def start_background_client_port(workspace_dir: Path, host: str = "127.0.0.1", p
     t.start()
     time.sleep(0.4)
     return app.state.vortex
-
 
 def _is_shift_pressed() -> bool:
     """Detect whether Shift is held on Windows so Shift+Enter inserts a newline instead of submitting."""
@@ -144,7 +127,6 @@ def _is_shift_pressed() -> bool:
     except Exception:
         return False
 
-
 def _needs_more_lines(text: str) -> bool:
     """Return True while an open code fence, triple quote, or trailing backslash continuation is active."""
     if not text:
@@ -156,7 +138,6 @@ def _needs_more_lines(text: str) -> bool:
     lines = text.splitlines()
     last_line = lines[-1] if lines else ""
     return last_line == "\\" or last_line.endswith(" \\")
-
 
 def _has_pending_console_input() -> bool:
     """Return True when more keystrokes are already queued in console input buffer (active paste burst)."""
@@ -198,7 +179,6 @@ def _has_pending_console_input() -> bool:
     except Exception:
         pass
     return False
-
 
 def _patch_win32_console_reader() -> None:
     """
@@ -272,7 +252,6 @@ def _patch_win32_console_reader() -> None:
     _buffered_read._vortex_patched = True  # type: ignore[attr-defined]
     cls.read = _buffered_read
 
-
 def _store_and_fold_paste(raw_text: str, buf: Any | None, *, show_panel: bool = True) -> bool:
     """
     Store large pasted text (`>= 10` lines or `>= 500` chars) in `_PASTED_BUFFER_STORE`,
@@ -336,7 +315,6 @@ def _store_and_fold_paste(raw_text: str, buf: Any | None, *, show_panel: bool = 
             console.print(panel)
     return True
 
-
 def _create_prompt_session(runtime: Any = None) -> tuple[Any, Any]:
     """Build a multi-line capable prompt_toolkit session with large-paste folding & Alt+E expansion."""
     if PromptSession is None or KeyBindings is None:
@@ -391,7 +369,6 @@ def _create_prompt_session(runtime: Any = None) -> tuple[Any, Any]:
     except Exception:
         return None, None
 
-
 _BASE_TTY_ATTRS: list[Any] | None = None
 
 _EN_LAYOUT_CHARS = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.~QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>"
@@ -414,7 +391,6 @@ _EN_KEEP_WORDS = {
     "the", "and", "for", "with", "this", "that", "from", "into", "in", "on",
     "to", "of", "is", "it", "do", "does", "not", "no", "why", "how", "what",
 }
-
 
 def _ensure_sane_terminal(exit_altscreen: bool = False) -> None:
     """Restore canonical TTY flags safely without emitting cursor-jumping alt-screen escapes."""
@@ -458,7 +434,6 @@ def _ensure_sane_terminal(exit_altscreen: bool = False) -> None:
             sys.stdout.flush()
         except Exception:
             pass
-
 
 def _fix_ru_layout(text: str) -> str:
     """Convert mistyped English-layout Russian text (e.g. 'ghbdtn' -> 'привет')."""
@@ -531,25 +506,29 @@ def _fix_ru_layout(text: str) -> str:
         return text.translate(_EN_TO_RU_TRANS)
     return text
 
-
 def _read_user_input(pt_session: Any) -> str:
     """Read potentially multi-line user input without cutting off clipboard pastes after line 1."""
     if pt_session is not None and HTML is not None:
         try:
             raw = pt_session.prompt(
-                HTML("<ansibrightcyan><b>╚═&gt; </b></ansibrightcyan>"),
-                prompt_continuation="   ║ ",
+                HTML(
+                    "<b><ansibrightcyan>vortex</ansibrightcyan> "
+                    "<ansibrightmagenta>❯</ansibrightmagenta></b> "
+                ),
+                prompt_continuation="  ",
                 multiline=True,
             )
             return re.sub(r"[ \t]*\\\n", "\n", raw)
         except NoConsoleScreenBufferError:
             pass
-    first = console.input("[bold bright_cyan]╚═>[/bold bright_cyan] ")
+    first = console.input(
+        "[bold bright_cyan]vortex[/bold bright_cyan] "
+        "[bright_magenta]❯[/bright_magenta] "
+    )
     lines = [first]
     while _needs_more_lines("\n".join(lines)):
-        lines.append(console.input("[bold bright_cyan]   ║[/bold bright_cyan] "))
+        lines.append(console.input("[dim]  … [/dim] "))
     return re.sub(r"[ \t]*\\\n", "\n", "\n".join(lines))
-
 
 def _read_explicit_multiline() -> str:
     """Explicit line-by-line input mode started via /multi or /m."""
@@ -567,7 +546,6 @@ def _read_explicit_multiline() -> str:
             break
         lines.append(line)
     return "\n".join(lines).strip()
-
 
 def _show_recent_chat_turns(runtime: Any, max_turns: int = 3) -> None:
     """Display the last few turns of the active chat upon entering or switching."""
@@ -588,7 +566,6 @@ def _show_recent_chat_turns(runtime: Any, max_turns: int = 3) -> None:
             border_style="dim cyan",
         )
     )
-
 
 def _render_chats_table(runtime: Any) -> list[dict[str, Any]]:
     """Render all saved chats in a structured table and return the metadata list."""
@@ -615,7 +592,6 @@ def _render_chats_table(runtime: Any) -> list[dict[str, Any]]:
     console.print(table)
     return chats
 
-
 def _activate_chat_context(runtime: Any, port: int, mode: str, preserve_attachments: bool = False) -> None:
     """Reset ephemeral per-chat buffers and render top status + recent history."""
     if not preserve_attachments:
@@ -623,7 +599,6 @@ def _activate_chat_context(runtime: Any, port: int, mode: str, preserve_attachme
     runtime.env.open_file = None
     render_top_memory_context_bar(runtime, port, mode)
     _show_recent_chat_turns(runtime)
-
 
 def _apply_auto_chat_selection(
     runtime: Any,
@@ -654,7 +629,6 @@ def _apply_auto_chat_selection(
         )
     return res
 
-
 def _path_exists_any(cand: str, base_dir: Path | None) -> bool:
     clean = cand.strip().strip("'\"<>")
     if not clean:
@@ -668,7 +642,6 @@ def _path_exists_any(cand: str, base_dir: Path | None) -> bool:
     except Exception:
         pass
     return False
-
 
 def _infer_code_extension(code: str) -> str:
     """Infer file extension from pasted code contents."""
@@ -693,6 +666,28 @@ def _infer_code_extension(code: str) -> str:
     if any(tok in s for tok in ("function ", "const ", "let ", "console.log", "=>")):
         return ".ts" if ("interface " in s or ": string" in s or ": number" in s) else ".js"
     return ".py"
+
+_DOC_TASK_KEYWORDS = (
+    "word", "ворд", "docx", "докс", "длакс", ".doc", "excel", "эксель", "xlsx", ".xls",
+    "powerpoint", "pptx", ".ppt", "презентац", "слайд", "pdf", "таблиц", "документ",
+    "рассказ", "отчёт", "отчет", "резюме", "письмо", "csv", "report", "presentation",
+    "архив", "zip",
+    "spreadsheet", "document", "эссе", "докс", "ексел", "эксел", "ппт", "пптикс",
+    "без пайтон", "без python", "форд", "ворд",
+)
+_DOC_TASK_VERBS = (
+    "созда", "сдела", "сгенерир", "подготов", "состав", "напиши", "оформи",
+    "преобразуй", "конвертир", "create", "make", "generate", "write", "build",
+    "export", "convert",
+)
+
+
+def _looks_like_document_task(text: str) -> bool:
+    """Heuristic: does the user ask to CREATE/convert a document/data file?"""
+    low = (text or "").lower()
+    if not low:
+        return False
+    return any(k in low for k in _DOC_TASK_KEYWORDS) and any(v in low for v in _DOC_TASK_VERBS)
 
 
 def _looks_like_prose_instruction(line: str) -> bool:
@@ -719,7 +714,6 @@ def _looks_like_prose_instruction(line: str) -> bool:
         return True
     return False
 
-
 def _peel_prose_from_code(raw: str) -> tuple[str, str]:
     """Peel leading and trailing instruction lines from pasted source code -> `(task_text, code_body)`."""
     lines = (raw or "").splitlines()
@@ -738,7 +732,6 @@ def _peel_prose_from_code(raw: str) -> tuple[str, str]:
     code_body = "\n".join(lines[lead_idx:trail_idx]).strip("\n")
     return task_text, code_body
 
-
 def _is_probable_raw_code(text: str) -> bool:
     """Distinguish raw pasted source code (`>= 4` lines) from ordinary multi-line prose requests."""
     lines = [ln for ln in (text or "").splitlines() if ln.strip()]
@@ -755,7 +748,6 @@ def _is_probable_raw_code(text: str) -> bool:
         elif st.endswith((":", ";", "{", "}")) or re.match(r"^[A-Za-z_][A-Za-z0-9_.]*\s*=\s*[^=]", st):
             struct_hits += 1
     return kw_hits >= 2 or (kw_hits >= 1 and struct_hits >= 2) or struct_hits >= 4
-
 
 def _determine_target_file_for_code(runtime: Any, task_text: str, code: str) -> Path:
     """Resolve safe destination Path (defaulting to Desktop) without polluting system/harness dirs."""
@@ -822,7 +814,6 @@ def _determine_target_file_for_code(runtime: Any, task_text: str, code: str) -> 
 
     ext = _infer_code_extension(code)
     return (desktop_dir / f"pasted_code{ext}").resolve()
-
 
 def _detect_and_intercept_raw_code(runtime: Any, user_in: str) -> str:
     """
@@ -900,7 +891,6 @@ def _detect_and_intercept_raw_code(runtime: Any, user_in: str) -> str:
         "Проверь код, найди и исправь ошибки или предложи улучшения."
     )
 
-
 def _split_path_and_trailing_prompt(
     raw: str,
     base_dir: Path | None = None,
@@ -948,6 +938,47 @@ def _split_path_and_trailing_prompt(
         return m_ext.group(1).strip().strip("'\"<>"), (m_ext.group(2) or "").strip()
 
     return text.strip("'\"<>"), ""
+
+def _expand_attach_targets(arg_tail: str, ws_dir: Path) -> tuple[list[str], str]:
+    """
+    Parse `/attach` arguments into ``(targets, trailing_prompt)``.
+
+    Supports multiple files/URLs, glob masks (`*.pdf`, `docs/*.docx`) and
+    quoted paths with spaces. Tokens stop being treated as files at the first
+    non-resolvable token — the rest becomes the trailing prompt.
+    """
+    try:
+        parts = shlex.split(arg_tail, posix=(os.name != "nt"))
+    except ValueError:
+        parts = arg_tail.split()
+    targets: list[str] = []
+    idx = 0
+    while idx < len(parts):
+        tok = parts[idx]
+        if tok.startswith(("http://", "https://")):
+            targets.append(tok)
+            idx += 1
+            continue
+        expanded: list[str] = []
+        if glob_mod.has_magic(tok):
+            base = Path(tok).expanduser()
+            if not base.is_absolute():
+                base = ws_dir / base
+            try:
+                expanded = sorted(str(hit.resolve()) for hit in base.parent.glob(base.name) if hit.is_file())
+            except Exception:
+                expanded = []
+        else:
+            p = Path(tok).expanduser()
+            cand = p if p.is_file() else (ws_dir / p if (ws_dir / p).is_file() else None)
+            if cand is not None:
+                expanded = [str(cand.resolve())]
+        if not expanded:
+            break
+        targets.extend(expanded)
+        idx += 1
+    trailing = " ".join(parts[idx:])
+    return targets, trailing
 
 
 def _handle_inline_file_command(
@@ -1012,37 +1043,117 @@ def _handle_inline_file_command(
         console.print("[yellow]Использование: `/attach <путь к файлу или URL> [запрос]` (пробелы и `<...>` поддерживаются)[/yellow]")
         return None, True
 
+    if low == "/pick" or low.startswith("/pick "):
+        from vortexcode.desktop import gui_available, pick_files
+
+        if not gui_available():
+            console.print("[yellow]Нет графической сессии (DISPLAY). Укажите пути вручную: `/attach <пути>`[/yellow]")
+            return None, True
+        query = stripped[5:].strip()
+        console.print("[cyan]🖥️ Открываю системный диалог выбора файлов…[/cyan]")
+        files = pick_files(title="VortexCode — выберите файлы", multiple=True)
+        if not files:
+            console.print("[dim]Файлы не выбраны.[/dim]")
+            return None, True
+        attached = []
+        for f in files:
+            try:
+                rec = runtime.env.attachments.attach_path(f)
+                attached.append(rec)
+                try:
+                    runtime.env.memory.pin_file(Path(f).expanduser().resolve())
+                    if runtime.env.open_file is None:
+                        runtime.env.open_file = Path(f).expanduser().resolve()
+                except Exception:
+                    pass
+            except Exception as exc:
+                console.print(f"[yellow]⚠️ {f}: {exc}[/yellow]")
+        if attached:
+            t = Table(title="🖥️ Выбрано файлов", border_style="green")
+            t.add_column("#", style="dim")
+            t.add_column("Файл", style="bold cyan")
+            t.add_column("Тип", style="green")
+            t.add_column("Байт", justify="right", style="yellow")
+            for i, rec in enumerate(attached, start=1):
+                t.add_row(str(i), rec.name, rec.kind, str(rec.size_bytes or 0))
+            console.print(t)
+        if query:
+            return query, False
+        return None, True
+
+    if low == "/pickdir" or low.startswith("/pickdir "):
+        from vortexcode.desktop import gui_available, pick_directory
+
+        if not gui_available():
+            console.print("[yellow]Нет графической сессии (DISPLAY). Укажите путь: `/cd <dir>`[/yellow]")
+            return None, True
+        folder = pick_directory(title="VortexCode — выберите папку")
+        if not folder:
+            console.print("[dim]Папка не выбрана.[/dim]")
+            return None, True
+        try:
+            runtime.env.cwd = Path(folder).resolve()
+            console.print(f"[bold green]📂 Рабочая папка:[/bold green] {runtime.env.cwd}")
+            entries = sorted(p.name for p in runtime.env.cwd.iterdir())[:30]
+            console.print("[dim]" + ", ".join(entries) + (" …" if len(entries) >= 30 else "") + "[/dim]")
+        except Exception as exc:
+            console.print(f"[red]Ошибка: {exc}[/red]")
+        return None, True
+
     if low == "/context":
         console.print("[yellow]Использование: `/context <путь к файлу> [запрос]`[/yellow]")
         return None, True
 
     if low.startswith("/attach "):
-        target, trailing = _split_path_and_trailing_prompt(stripped[8:], base_dir=ws_dir, allow_url=True)
-        if not target:
-            console.print("[yellow]Укажите путь к файлу или URL после `/attach`.[/yellow]")
-            return None, True
+        arg_tail = stripped[8:].strip()
+        targets, trailing = _expand_attach_targets(arg_tail, ws_dir)
+        if not targets:
+            target, trailing = _split_path_and_trailing_prompt(arg_tail, base_dir=ws_dir, allow_url=True)
+            if not target:
+                console.print("[yellow]Укажите путь к файлу или URL после `/attach` (поддерживаются несколько файлов и маски: `/attach *.pdf report.docx`).[/yellow]")
+                return None, True
+            targets = [target]
+        attached: list[str] = []
         try:
-            if target.startswith(("http://", "https://")):
-                rec = runtime.env.attachments.attach_url(target)
-            else:
-                p_cand = Path(target).expanduser()
-                if not p_cand.exists() and not p_cand.is_absolute() and (ws_dir / p_cand).exists():
-                    target = str((ws_dir / p_cand).resolve())
-                rec = runtime.env.attachments.attach_path(target)
-                orig_p = Path(target).expanduser().resolve()
-                if orig_p.exists() and orig_p.is_file() and rec.kind == "file":
-                    try:
-                        runtime.env.memory.pin_file(orig_p)
-                        runtime.env.open_file = orig_p
-                    except Exception:
-                        pass
-            console.print(
-                Panel(
-                    rec.to_markdown_block(include_base64_images=False),
-                    title=f"[bold green]📎 Прикреплен: {rec.name}[/bold green]",
-                    border_style="green",
+            for target in targets:
+                if target.startswith(("http://", "https://")):
+                    rec = runtime.env.attachments.attach_url(target)
+                else:
+                    p_cand = Path(target).expanduser()
+                    if not p_cand.exists() and not p_cand.is_absolute() and (ws_dir / p_cand).exists():
+                        target = str((ws_dir / p_cand).resolve())
+                    rec = runtime.env.attachments.attach_path(target)
+                    orig_p = Path(target).expanduser().resolve()
+                    if orig_p.exists() and orig_p.is_file() and rec.kind == "file":
+                        try:
+                            runtime.env.memory.pin_file(orig_p)
+                            if runtime.env.open_file is None:
+                                runtime.env.open_file = orig_p
+                        except Exception:
+                            pass
+                attached.append(rec)
+            if len(attached) == 1:
+                console.print(
+                    Panel(
+                        attached[0].to_markdown_block(include_base64_images=False),
+                        title=f"[bold green]📎 Прикреплен: {attached[0].name}[/bold green]",
+                        border_style="green",
+                    )
                 )
-            )
+            else:
+                table = Table(title="📎 Прикреплены файлы", border_style="green", show_header=True)
+                table.add_column("#", style="dim")
+                table.add_column("Имя", style="bold cyan")
+                table.add_column("Тип", style="green")
+                table.add_column("Размер", justify="right", style="yellow")
+                for idx, rec in enumerate(attached, start=1):
+                    table.add_row(
+                        str(idx),
+                        rec.name,
+                        rec.kind,
+                        str(rec.size_bytes or 0),
+                    )
+                console.print(table)
             if not trailing:
                 render_top_memory_context_bar(runtime, port, mode)
                 return None, True
@@ -1116,7 +1227,6 @@ def _handle_inline_file_command(
 
     return user_in, False
 
-
 def _open_chat_menu(runtime: Any, port: int, mode: str) -> bool:
     """
     Exit active chat into the interactive chat manager.
@@ -1178,14 +1288,35 @@ def _open_chat_menu(runtime: Any, port: int, mode: str) -> bool:
         except Exception as exc:
             console.print(f"[bold red]Ошибка:[/bold red] {exc}")
 
+_UNIFIED_STATUS_BADGES = {
+    "active": ("🟢", "bold green"),
+    "rate_limited": ("🟡", "bold yellow"),
+    "cooldown": ("🟡", "bold yellow"),
+    "auth_error": ("🔴", "bold red"),
+    "error": ("🔴", "bold red"),
+    "needs_key": ("⚪", "dim"),
+    "checking": ("🔵", "bold blue"),
+    "half_open": ("🟢", "green"),
+}
 
-def _render_free_models_table() -> None:
+
+def _render_free_models_table(check: bool = False) -> None:
+    from urllib.parse import urlparse
+
     from vortexcode.bridge.free_llm_router import get_free_router
 
     router = get_free_router()
+    if check:
+        with console.status("[bold cyan]🔵 Проверяю доступность провайдеров...[/bold cyan]", spinner="dots"):
+            results = router.check_all(timeout=8.0)
+        ok_n = sum(1 for r in results if r.get("ok"))
+        console.print(
+            f"[bold green]✅ Проверено узлов:[/bold green] {len([r for r in results if not r.get('skipped')])} "
+            f"| доступно: [bold green]{ok_n}[/bold green]"
+        )
     rows = router.list_nodes_status()
     table = Table(
-        title="🌐 Free LLM API Pool (awesome-free-llm-apis + public-apis | авто-переключение при лимитах)",
+        title="🌐 Free LLM API Pool (реальные endpoints | авто-переключение при лимитах)",
         border_style="bright_cyan",
         show_lines=False,
     )
@@ -1193,155 +1324,518 @@ def _render_free_models_table() -> None:
     table.add_column("ID / Алиас", style="bold bright_cyan")
     table.add_column("Провайдер", style="magenta")
     table.add_column("Модель API", style="white")
-    table.add_column("Контекст", justify="right", style="cyan")
+    table.add_column("Endpoint", style="dim")
+    table.add_column("Ключ", justify="center")
     table.add_column("Статус", style="bold")
+    table.add_column("Проверен", justify="right", style="dim")
     table.add_column("Запр.", justify="right", style="dim")
 
     pref = router.get_preferred_model()
+    import time as _time
+
     for r in rows:
         id_str = f"★ {r['id']}" if r["selected"] else str(r["id"])
-        ctx_k = f"{r['context_window'] // 1000}K"
-        if r["status"] == "active":
-            st_badge = f"[bold green]🟢 {r['detail']}[/bold green]"
-        elif r["status"] == "cooldown":
-            st_badge = f"[bold yellow]⏳ {r['detail']}[/bold yellow]"
+        host = urlparse(r.get("url") or "").netloc or "—"
+        key_str = "✅" if r.get("has_key") else ("—" if r.get("auth_mode") != "bearer_required" else "⚪")
+        emoji, style = _UNIFIED_STATUS_BADGES.get(r.get("unified_status"), ("•", "white"))
+        reason = r.get("probe_error") or r.get("last_error") or r.get("detail") or ""
+        reason = _clip(reason, 46)
+        st_badge = f"[{style}]{emoji} {rich_escape(reason)}[/{style}]"
+        ts = r.get("last_checked") or 0.0
+        if ts:
+            checked = _time.strftime("%H:%M:%S", _time.localtime(ts))
         else:
-            st_badge = f"[dim]🔑 {r['detail']}[/dim]"
+            checked = "—"
         table.add_row(
             str(r["num"]),
             id_str,
             r["provider"],
             r["model"],
-            ctx_k,
+            host,
+            key_str,
             st_badge,
+            checked,
             f"{r['ok']}/{r['fail']}",
         )
     console.print(table)
     console.print(
-        f"[dim]Текущий режим: [bold bright_green]{pref}[/bold bright_green] | "
-        "Сменить модель: [white]/model <№ или id или auto>[/white] | "
-        "Добавить бесплатный ключ: [white]/apikey <groq|gemini|openrouter|zai|cohere|nvidia> <ключ>[/white][/dim]"
+        f"[dim]Режим: [bold bright_green]{rich_escape(pref)}[/bold bright_green] | "
+        "Сменить: [white]/model <№|id|auto>[/white] | "
+        "Перепроверить пул: [white]/models check[/white] | "
+        "Ключ: [white]/apikey <groq|gemini|openrouter|cerebras|cohere|nvidia|mistral> <ключ>[/white][/dim]"
     )
 
 
-def render_top_memory_context_bar(runtime, port: int, mode: str) -> None:
-    """Renders the top AI Memory & File Context status panel."""
+def _render_registry_table() -> list[dict[str, Any]]:
+    from vortexcode.model_center import get_center
+
+    center = get_center()
+    models = center.registry_models()
+    active_id = center.registry.active_model_id
+    table = Table(
+        title="🧠 AI Model Center — подключённые модели (Local / Cloud / Colab / Notebook)",
+        border_style="bright_blue",
+        show_lines=False,
+    )
+    table.add_column("#", justify="right", style="bold white", width=3)
+    table.add_column("ID", style="bold bright_cyan", no_wrap=True, overflow="ellipsis")
+    table.add_column("Источник", style="magenta", no_wrap=True, overflow="ellipsis")
+    table.add_column("Статус", style="bold", no_wrap=True, min_width=9)
+    table.add_column("Ctx", justify="right", no_wrap=True, min_width=5)
+    table.add_column("Доступность", style="dim", no_wrap=True, min_width=12)
+    for index, model in enumerate(models, start=1):
+        marker = "★" if model["id"] == active_id else ""
+        status = str(model.get("status") or "")
+        style = "bold green" if status in ("ready", "running") else ("yellow" if status in ("installed", "downloaded", "stopped") else "red")
+        table.add_row(
+            str(index),
+            f"{marker} {rich_escape(model['id'])}",
+            rich_escape(f"{model.get('source')} · {model.get('provider', '')}"),
+            f"[{style}]{rich_escape(status)}[/{style}]",
+            str(model.get("context_window") or "—"),
+            rich_escape(str(model.get("availability") or "—")),
+        )
+    console.print(table)
+    console.print(
+        "[dim]Активировать: [white]/use <id|имя|номер>[/white] · "
+        "Панель и установка: [white]/center[/white] · "
+        "Веб-UI: [white]http://127.0.0.1:8765/model-center[/white][/dim]"
+    )
+    return models
+
+
+def _use_registry_model(arg: str, runtime: Any | None = None) -> bool:
+    from vortexcode.model_center import get_center
+
+    center = get_center()
+    models = center.registry_models()
+    if not models:
+        console.print("[yellow]В реестре пока нет моделей. Откройте /center и установите модель.[/yellow]")
+        return True
+    target = (arg or "").strip()
+    if target.isdigit():
+        index = int(target)
+        if 1 <= index <= len(models):
+            target = models[index - 1]["id"]
+    model = center.registry.find(target) if target else None
+    if model is None:
+        console.print(f"[yellow]Модель `{rich_escape(target)}` не найдена. Список: /center[/yellow]")
+        return True
+    if model.source == "local" and model.status in ("downloaded", "installed", "error"):
+        console.print(
+            f"[yellow]Модель {rich_escape(model.name)} ещё не прошла успешный тест: "
+            f"{rich_escape(model.error or 'запустите Test')}. Активирую, но чат может запустить сервер.[/yellow]"
+        )
+    try:
+        result = center.set_active_model(model.id)
+        console.print(f"[bold green]✅ Активная модель:[/bold green] {rich_escape(result['model']['name'])} [dim]({rich_escape(model.id)})[/dim]")
+    except Exception as exc:
+        console.print(f"[bold red]Не удалось активировать модель:[/bold red] {exc}")
+        return True
+    if runtime is not None:
+        try:
+            runtime.colab.state.colab_tunnel_url = "auto"
+        except Exception:
+            pass
+    return True
+
+
+def _accel_label(profile: Any) -> str:
+    if getattr(profile, "gpu_total_vram_gb", 0) > 0:
+        items = [
+            name
+            for name, ok in (
+                ("CUDA", profile.cuda_available),
+                ("Vulkan", profile.vulkan_available),
+                ("ROCm", profile.rocm_available),
+                ("Metal", profile.metal_available),
+            )
+            if ok
+        ]
+        return ", ".join(items) or "GPU"
+    toolkits = [
+        name
+        for name, ok in (("CUDA toolkit", profile.cuda_available), ("Vulkan", profile.vulkan_available), ("ROCm", profile.rocm_available))
+        if ok
+    ]
+    return "CPU only" + (f" (найден {', '.join(toolkits)}, GPU не обнаружен)" if toolkits else "")
+
+
+def _render_model_center_panel() -> None:
+    from vortexcode.model_center import get_center
+
+    center = get_center()
+    profile = center.hardware_profile()
+    consoles = [
+        ("Hardware", profile.topology_label()),
+        ("RAM", f"{profile.ram_total_gb} GB (free {profile.ram_available_gb} GB)"),
+        ("CPU", f"{profile.cpu_model} · {profile.cpu_cores}c/{profile.cpu_threads}t"),
+        ("Accel", _accel_label(profile)),
+        ("Модели", str(len(center.registry_models()))),
+        ("Загрузки", str(len(center.downloads()))),
+        ("Cloud providers", str(len(center.cloud_providers()))),
+        ("Notebooks", str(len(center.notebooks.list()))),
+    ]
+    body = "\n".join(f"[bold]{rich_escape(k)}:[/bold] {rich_escape(v)}" for k, v in consoles)
+    console.print(Panel(body, title="🧠 VortexCode AI Model Center", border_style="bright_blue"))
+    rec = center.recommendations()
+    rec_lines = []
+    for key, title in (
+        ("best_coding", "Программирование"),
+        ("fastest", "Скорость"),
+        ("most_compact", "Компактная"),
+        ("best_quality", "Качество"),
+        ("long_context", "Длинный контекст"),
+        ("universal", "Универсальная"),
+    ):
+        item = (rec.get("categories") or {}).get(key)
+        if item:
+            rec_lines.append(
+                f"[bold cyan]{title}:[/bold cyan] {rich_escape(item['model_name'])} "
+                f"[dim]{rich_escape(item['quant'])} · {item.get('size_gb', 0)} GB — "
+                f"{rich_escape(item.get('reason', ''))}[/dim]"
+            )
+    if rec_lines:
+        console.print(Panel("\n".join(rec_lines), title="🎯 Рекомендации под это железо", border_style="green"))
+    _render_registry_table()
+    console.print(
+        "[dim]Команды: [white]/center install best_coding[/white] · "
+        "[white]/center download qwen2.5-coder-7b Q4_K_M[/white] · "
+        "[white]/center test <id>[/white] · [white]/center refresh[/white] · "
+        "[white]/center downloads[/white] · [white]/center cloud[/white][/dim]"
+    )
+
+
+def _center_command(user_in: str, runtime: Any | None = None) -> None:
+    from vortexcode.model_center import get_center
+
+    parts = user_in.split()
+    action = parts[1].lower() if len(parts) > 1 else ""
+    center = get_center()
+    if not action:
+        _render_model_center_panel()
+        return
+    if action in ("refresh", "hardware", "обновить"):
+        profile = center.hardware_profile(refresh=True)
+        console.print(f"[bold green]✅ Оборудование обновлено:[/bold green] {rich_escape(profile.topology_label())}")
+        return
+    if action in ("use", "activate", "выбрать"):
+        _use_registry_model(" ".join(parts[2:]), runtime=runtime)
+        return
+    if action in ("install", "recommended", "установить"):
+        category = parts[2] if len(parts) > 2 else "best_coding"
+        with console.status(f"[cyan]Подбираю и запускаю загрузку ({category})...[/cyan]", spinner="dots"):
+            task = center.install_recommended(category)
+        console.print(
+            f"[bold green]📥 {rich_escape(task['model_name'])} {rich_escape(task['quant'])}[/bold green] — "
+            f"{task.get('size_gb', 0)} GB, статус: {rich_escape(task['status'])}. "
+            "Прогресс: /center downloads"
+        )
+        return
+    if action in ("download", "скачать"):
+        if len(parts) < 3:
+            console.print("[yellow]Использование: /center download <model_id> [quant][/yellow]")
+            return
+        quant = parts[3] if len(parts) > 3 else None
+        task = center.download_model(parts[2], quant)
+        console.print(
+            f"[bold green]📥 Загрузка:[/bold green] {rich_escape(task['model_name'])} {rich_escape(task['quant'])} "
+            f"— {task.get('size_gb', 0)} GB ({rich_escape(task['status'])})"
+        )
+        return
+    if action in ("test", "тест"):
+        if len(parts) < 3:
+            console.print("[yellow]Использование: /center test <id|имя>[/yellow]")
+            return
+        model = center.registry.find(" ".join(parts[2:]))
+        if model is None:
+            console.print("[yellow]Модель не найдена.[/yellow]")
+            return
+        job = center.test_model(model.id)
+        console.print(f"[bold green]🧪 Тест запущен:[/bold green] job {job.id}. Прогресс: /center jobs")
+        return
+    if action in ("downloads", "загрузки"):
+        rows = center.downloads()
+        table = Table(title="📥 Загрузки моделей", border_style="bright_blue")
+        table.add_column("Модель"); table.add_column("Квант"); table.add_column("Статус")
+        table.add_column("Прогресс", justify="right"); table.add_column("Скорость", justify="right"); table.add_column("ETA", justify="right")
+        for row in rows:
+            table.add_row(
+                row.get("model_name", ""), row.get("quant", ""), row.get("status", ""),
+                f"{row.get('progress', 0) * 100:.1f}%",
+                f"{(row.get('speed_bps') or 0) / 1024**2:.1f} MB/s",
+                str(row.get("eta_seconds") or "—"),
+            )
+        console.print(table)
+        return
+    if action in ("cloud", "облако"):
+        providers = center.cloud_providers()
+        table = Table(title="🌐 Cloud AI", border_style="bright_cyan")
+        table.add_column("Провайдер"); table.add_column("Ключ", justify="center"); table.add_column("Статус"); table.add_column("Модели", justify="right")
+        for provider in providers:
+            table.add_row(
+                provider["provider"], "✅" if provider["has_key"] else ("—" if not provider["requires_key"] else "⚪"),
+                provider["status"], str(provider["models_count"]),
+            )
+        console.print(table)
+        console.print("[dim]Полный каталог и добавление ключей: http://127.0.0.1:8765/model-center → Cloud AI[/dim]")
+        return
+    if action in ("jobs", "задачи"):
+        for job in center.jobs(limit=10):
+            console.print(f"[bold]{rich_escape(job['title'])}[/bold] — {rich_escape(job['status'])} {job['progress']:.0f}% [dim]{rich_escape(job.get('error') or job.get('message') or '')}[/dim]")
+        return
+    console.print("[yellow]Команды: /center · install · download · test · downloads · cloud · jobs · refresh · use[/yellow]")
+
+def _clip(text: object, limit: int) -> str:
+    value = str(text)
+    return value if len(value) <= limit else value[: max(1, limit - 1)] + "…"
+
+def render_status_bar(runtime: Any, port: int, mode: str) -> None:
+    """One compact status bar: mode, OS, model, sandbox, chat, files, attachments."""
+
     from vortexcode.bridge.free_llm_router import get_free_router
 
     mem = runtime.env.memory.get_summary_stats()
-    pinned = mem["pinned_files"]
-    pinned_str = ", ".join(pinned[-5:]) if pinned else "нет (создайте файл или /context <путь>)"
-    att_list = [r.name for r in runtime.env.attachments.records]
-    att_str = ", ".join(att_list) if att_list else "нет (/attach <путь>)"
-    open_f = Path(runtime.env.open_file).name if runtime.env.open_file else "нет"
-    chat_label = f"#{mem.get('chat_num', 1)} {mem.get('chat_title', 'Основной чат')} (всего: {mem.get('chats_count', 1)})"
+    att_count = len(runtime.env.attachments.records)
+    files_count = len(mem.get("pinned_files") or [])
+    chat_title = _clip(mem.get("chat_title") or "Чат", 18)
+    chat_num = mem.get("chat_num", 1)
 
     ep_url = (getattr(runtime.colab.state, "colab_tunnel_url", "") or "").strip()
-    if ep_url and ep_url.lower() not in ("auto", "free", "pool") and ep_url.startswith(("http://", "https://")):
-        llm_label = f"☁️ Colab: {runtime.colab.state.model_name}"
+    registry_active = None
+    try:
+        from vortexcode.model_center import paths as mc_paths
+
+        if mc_paths.registry_file().exists():
+            from vortexcode.model_center import get_center
+
+            registry_active = get_center().registry.get_active()
+    except Exception:
+        registry_active = None
+    if registry_active is not None:
+        prefix = {"local": "local", "cloud": "cloud", "colab": "colab", "notebook": "nb", "free-router": "free"}.get(registry_active.source, registry_active.source)
+        name = registry_active.name
+        label = name if name.lower().startswith((prefix.lower() + ":", "colab:")) else f"{prefix}:{name}"
+        model_label = _clip(label, 32)
+    elif ep_url and ep_url.lower() not in ("auto", "free", "pool") and ep_url.startswith(("http://", "https://")):
+        model_label = _clip(f"colab:{runtime.colab.state.model_name}", 30)
     else:
-        llm_label = f"🌐 {get_free_router().get_active_summary()}"
+        model_label = _clip(get_free_router().get_active_summary(), 30)
 
-    grid = Table.grid(expand=True, padding=(0, 2))
-    grid.add_column(style="bold bright_cyan", ratio=1)
-    grid.add_column(style="bold bright_magenta", ratio=1)
+    os_label = platform.system() or "OS"
+    if os_label == "Darwin":
+        os_label = "macOS"
+    sandbox_ok = getattr(runtime.env, "last_sandbox_passed", True)
+    sandbox_style = "green" if sandbox_ok else "bold red"
+    sandbox_text = f"sandbox:{'ON' if sandbox_ok else 'ERR'}"
 
-    left_col = (
-        f"[bold cyan]💬 Чат:[/bold cyan] [bright_white]{rich_escape(chat_label)}[/bright_white]\n"
-        f"[bold cyan]🧠 Память ИИ:[/bold cyan] [white]{mem['turns']} диалогов | {mem['facts']} заметок[/white]\n"
-        f"[bold cyan]📂 Файловый контекст:[/bold cyan] [bright_green]{rich_escape(pinned_str)}[/bright_green]\n"
-        f"[bold cyan]📎 Прикрепления:[/bold cyan] [yellow]{rich_escape(att_str)}[/yellow]\n"
-        f"[bold cyan]💾 Папка вывода:[/bold cyan] [white]{rich_escape(str(runtime.env.cwd))}[/white]"
-    )
-    auto_mode = str(mem.get("auto_chat", "on")).upper()
-    auto_badge = {
-        "ON": "[bold green]ON (авто + новые)[/bold green]",
-        "SWITCH": "[bold cyan]SWITCH (только существующие)[/bold cyan]",
-        "OFF": "[dim]OFF[/dim]",
-    }.get(auto_mode, auto_mode)
-    sb_badge = (
-        "[bold green]ВКЛ (автопроверка)[/bold green]"
-        if getattr(runtime.env, "last_sandbox_passed", True)
-        else "[bold red]ОШИБКА В ФАЙЛЕ[/bold red]"
-    )
-    right_col = (
-        f"[bold magenta]🤖 Интеллект API:[/bold magenta] [bright_green]{rich_escape(llm_label)}[/bright_green]\n"
-        f"[bold magenta]🔌 Client Port:[/bold magenta] [white]http://127.0.0.1:{port}[/white] | [bold]Режим:[/bold] [bright_yellow]{mode.upper()}[/bright_yellow]\n"
-        f"[bold magenta]📄 Открытый файл:[/bold magenta] [white]{rich_escape(open_f)}[/white]\n"
-        f"[bold magenta]🛡️ Песочница:[/bold magenta] {sb_badge} | 🎯 Авточат: {auto_badge}"
-    )
-    grid.add_row(left_col, right_col)
-
-    console.print(
-        Panel(
-            grid,
-            title="[bold bright_cyan]╔══ 🧠 AI MEMORY & FILE CONTEXT BAR ══╗[/bold bright_cyan]",
-            subtitle="[dim]Esc — стоп генерации • /models — пул LLM API • /chats — чаты • /help — команды[/dim]",
-            box=box.ROUNDED,
-            border_style="bright_blue",
-        )
-    )
-
-
-def print_help_panel() -> None:
-    tbl = Table.grid(padding=(0, 2))
-    tbl.add_column(style="bold bright_cyan", no_wrap=True)
-    tbl.add_column(style="white")
-
-    commands_help = [
-        ("/models, /apis", "Список бесплатных LLM API и статусов переключения"),
-        ("/model <№|id|auto>", "Выбрать основную модель или вернуть auto-балансировку"),
-        ("/apikey <prov> <key>", "Добавить ключ (groq, gemini, openrouter, zai, cohere, nvidia)"),
-        ("/sandbox [путь]", "Проверка кода в песочнице: AST + безопасный прогон (/test)"),
-        ("/paste [запрос]", "Вставить код из буфера обмена в файл (/clip, /вставить)"),
-        ("/expand, Alt+E, F2", "Раскрыть последний код полностью с подсветкой (/code)"),
-        ("/multi, Shift+Enter", "Многострочный ввод; Ctrl+V длинного кода сворачивается сам"),
-        ("/chats, /back", "Меню чатов (выбор, создание, удаление)"),
-        ("/new [название]", "Создать новый изолированный чат и войти в него"),
-        ("/chat <№|имя|auto>", "Переключить чат или подобрать по теме (/chat auto <тема>)"),
-        ("/autochat <on|switch|off>", "Режим автоподбора чата (создавать / только существующие)"),
-        ("/context <путь> [задача]", "Закрепить файл в контексте (можно сразу с задачей)"),
-        ("/remember <текст>", "Добавить заметку в память (.vortex_memory/CONTEXT.md)"),
-        ("/attach <путь> [задача]", "Прикрепить файл/скриншот/URL  |  /colab <url|off> — GPU"),
-        ("/mode <режим>", "Профиль: coder | swe | hybrid | cybersec"),
-        ("/plugins, /plugin <id> on|off", "Все плагины: встроенные + пользовательские (plugins/)"),
-        ("/update [check|plugins]", "Обновить код: git pull + pip + перезагрузка (/update check — проверка)"),
-        ("/verify, /trace [run_id]", "Запуск ExecutionHarness верификации и трассировка шагов"),
-        ("/inherit [history|repair|rollback]", "Наследование кода (родословная, авто-ремонт, откат)"),
-        ("/setup [apply], /agent, /pipeline", "Автонастройка стека проекта, вызов субагента или пайплайна"),
-        ("/router [strategy|refresh|reset]", "Статус, стратегия и обновление каталога Free LLM Router"),
-        ("/mem [search|graph|compress]", "Поиск FTS5, граф изменений файлов и сжатие памяти"),
-        ("/reach [search|read|issue|doctor]", "Agent-Reach веб-поиск, GitHub Issues и чтение URL в Markdown"),
-        ("!<команда>", "Выполнить ACI-команду напрямую (!open app.py, !vuln_scan .)"),
-        ("Esc", "Мгновенно остановить генерацию ответа"),
+    ui_mode = getattr(runtime, "ui_mode", "build").upper()
+    ui_style = "bold black on bright_magenta" if ui_mode == "PLAN" else "bold black on bright_green"
+    primary = [
+        ("⚡ VORTEX ", "bold bright_cyan"),
+        (f" {ui_mode} ", ui_style),
+        (f" {mode.upper()} ", "bold black on bright_cyan"),
+        (os_label, "bright_white"),
+        (model_label, "bright_green"),
     ]
-    for cmd_col, desc_col in commands_help:
-        tbl.add_row(rich_escape(cmd_col), desc_col)
+    secondary = [
+        (sandbox_text, sandbox_style),
+        (f"chat:#{chat_num} {chat_title}", "bright_white"),
+        (f"files:{files_count}", "cyan"),
+        (f"attach:{att_count}", "yellow"),
+        (__import__("time").strftime("%H:%M"), "bright_white"),
+    ]
 
+    separator = ("  ·  ", "dim")
+
+    def line(items: list[tuple[str, str]]) -> Text:
+        fragments: list[tuple[str, str]] = []
+        for index, (text, style) in enumerate(items):
+            if index:
+                fragments.append(separator)
+            fragments.append((text, style))
+        return Text.assemble(*fragments)
+
+    width = getattr(console, "width", 0) or 80
+    if width >= 100:
+        console.print(Text.assemble(line(primary), separator, line(secondary)))
+    else:
+        console.print(line(primary))
+        console.print(line(secondary))
+
+def render_top_memory_context_bar(runtime: Any, port: int, mode: str) -> None:
+    """Deprecated compatibility shim.
+
+    The single compact status bar is rendered by :func:`render_status_bar`
+    immediately before the prompt, so individual commands no longer redraw a
+    large duplicate panel.
+    """
+
+    return None
+
+def _help_categories(full: bool = False) -> list[tuple[str, list[tuple[str, str]]]]:
+    models = [
+        ("/center, /ai", "AI Model Center: модели, загрузки, облако, Colab, блокноты"),
+        ("/chat <текст>", "Обычный чат с активной моделью без файловых действий"),
+        ("/plan [задача]", "PLAN MODE: только план, без файлов и инструментов"),
+        ("/build [задача]", "BUILD MODE: выполнение и работа с файлами"),
+        ("/mp", "Model picker: выбрать модель из реестра"),
+        ("/photo <путь>", "Прикрепить фото/изображение"),
+        ("/doc <путь>", "Прикрепить документ (PDF/DOCX/XLSX/…)"),
+        ("/project [имя] [файл]", "Собрать папку проекта + ярлык + запускатель"),
+        ("/use [id|имя]", "Активировать модель из реестра (местная/облачная/Colab)"),
+        ("/models [check]", "Пул Free LLM API (+ живая проверка)"),
+        ("/model <id|auto>", "Выбрать модель пула"),
+        ("/model lock <id>", "Только одна модель пула (без failover)"),
+        ("/model unlock", "Вернуть авто-failover"),
+        ("/model check <id>", "Проверить одну модель"),
+        ("/apikey <prov> <key>", "Добавить ключ провайдера"),
+        ("/colab <url>", "Подключить внешний Colab/Ollama туннель"),
+        ("/colab login", "OAuth-авторизация Google в терминале"),
+    ]
+    chats = [
+        ("/chats, /chat", "Чаты"),
+        ("/new [имя]", "Новый чат"),
+        ("/remember <текст>", "Заметка в память"),
+        ("/context <путь>", "Файл в контекст"),
+    ]
+    files = [
+        ("/sandbox, /test", "AST + прогон"),
+        ("/pick [запрос]", "Системный выбор файлов"),
+        ("/pickdir", "Системный выбор папки"),
+        ("/open <путь>", "Открыть в приложении ОС"),
+        ("/browser <url>", "Открыть в браузере"),
+        ("/attach <путь>...", "Вложения (несколько файлов)"),
+        ("/expand, Alt+E", "Раскрыть код"),
+        ("/paste", "Код из буфера"),
+        ("!make_docx <path>", "Word из Markdown"),
+        ("!make_xlsx <path>", "Excel из Markdown"),
+        ("!make_pptx <path>", "PowerPoint из Markdown"),
+        ("!make_csv <path>", "CSV из Markdown"),
+        ("!make_pdf <path>", "PDF из Markdown"),
+        ("!pdf_merge / !pdf_split", "Объединить / разделить PDF"),
+        ("!pdf_to_docx, !docx_to_pdf", "Конвертация PDF⇄Word"),
+        ("!office_convert <in> <out>", "Конвертация Office-форматов"),
+        ("!read_document <path>", "PDF/Office/ODF текст"),
+        ("!verify_output <path>", "Проверка файла"),
+    ]
+    modes = [
+        ("/mode <режим>", "Профиль агента"),
+        ("/os [имя|pick]", "ОС и логотип"),
+        ("/solve <файл> [--lean]", "Уравнения + Lean"),
+    ]
+    system = [
+        ("/tools [check]", "Инструменты агента"),
+        ("/permissions [профиль]", "Права (normal/strict/readonly)"),
+        ("/agent", "Статус Agent Mode"),
+        ("/tasks", "Задачи и траектории"),
+        ("/verify, /trace", "Harness-проверка"),
+        ("/confirm <token>", "Подтвердить destructive-действие"),
+        ("!lean_check <path>", "Lean 4 проверка"),
+        ("/plugins, /update", "Плагины/обновление"),
+        ("/help [all]", "Справка"),
+        ("/exit", "Выход"),
+    ]
+    keys = [
+        ("Enter", "Отправить"),
+        ("Shift+Enter", "Новая строка"),
+        ("Alt+E / F2", "Раскрыть"),
+        ("Ctrl+V", "Вставка"),
+        ("/multi", "Многострочно"),
+        ("Esc", "Стоп"),
+        ("Ctrl+C", "Выход"),
+    ]
+    if full:
+        models += [("/router [strategy|refresh|reset]", "Статус и настройка LLM Router")]
+        chats += [
+            ("/autochat <on|switch|off>", "Автоподбор чата"),
+            ("/memory", "Показать CONTEXT.md"),
+            ("/clear", "Очистить чат, файлы и вложения"),
+            ("/mem [search|graph|compress]", "FTS5, граф файлов, сжатие"),
+        ]
+        files += [
+            ("/attachments", "Список вложений"),
+            ("/inherit [history|repair|rollback]", "Наследование кода и авто-ремонт"),
+            ("!pdf_info <path>", "Страницы/размер PDF"),
+            ("!pdf_extract / !pdf_remove", "Выборка / удаление страниц"),
+            ("!pdf_rotate / !pdf_annotate", "Поворот / комментарии"),
+            ("!<команда>", "Прямая ACI-команда (!open, !vuln_scan)"),
+        ]
+        modes += [("/colab <url|off>", "Подключить или отключить Colab GPU")]
+        system += [
+            ("/setup [apply]", "Автонастройка стека проекта"),
+            ("/agent <роль>", "Вызов субагента"),
+            ("/pipeline <имя>", "Оркестрация пайплайна"),
+            ("/reach [search|read|issue|doctor]", "Веб-поиск и чтение URL"),
+            ("/web", "Открыть веб-панель Client Port"),
+            ("/restart, /reload", "Мягкая перезагрузка runtime"),
+        ]
+    return [
+        ("МОДЕЛИ / API", models),
+        ("ЧАТЫ / ПАМЯТЬ", chats),
+        ("ФАЙЛЫ / ПЕСОЧНИЦА", files),
+        ("РЕЖИМЫ / ОС / MATH", modes),
+        ("СИСТЕМА / ИНСТРУМЕНТЫ", system),
+        ("КЛАВИШИ", keys),
+    ]
+
+def print_help_panel(full: bool = False) -> None:
+    """Compact grouped help: real commands only, full list on ``/help all``."""
+
+    categories = _help_categories(full)
+    width = getattr(console, "width", 0) or 80
+
+    def build(items: list[tuple[str, list[tuple[str, str]]]]) -> Table:
+        table = Table.grid(padding=(0, 1))
+        table.add_column(style="bold bright_cyan", no_wrap=True)
+        table.add_column(style="white", overflow="fold")
+        for title, entries in items:
+            table.add_row(Text(title, style="bold bright_magenta"), "")
+            for command, description in entries:
+                table.add_row(command, description)
+        return table
+
+    threshold = 140 if full else 96
+    if width >= threshold:
+        half = (len(categories) + 1) // 2
+        body = Table.grid(padding=(0, 3))
+        body.add_column()
+        body.add_column()
+        body.add_row(build(categories[:half]), build(categories[half:]))
+    else:
+        body = build(categories)
+
+    subtitle = "/help all — полный список" if not full else "/help — краткая справка"
     console.print(
         Panel(
-            tbl,
-            title="[bold bright_cyan]📖 Справка по командам VortexCode[/bold bright_cyan]",
+            body,
+            title="[bold bright_cyan]📖 Справка[/bold bright_cyan]",
+            subtitle=f"[dim]{subtitle}[/dim]",
             box=box.ROUNDED,
-            border_style="cyan",
+            border_style="bright_cyan",
             padding=(0, 1),
         )
     )
-
 
 def _soft_reload_runtime(runtime: Any, port: int, current_mode: str) -> None:
     """Перезагрузить модули ядра и перерисовать интерфейс без выхода из оболочки."""
     import importlib
 
     import vortexcode.agent.agents as _ag
+    import vortexcode.agent.mode_prompts as _mp
     import vortexcode.agent.models as _md
+    import vortexcode.agent.output_check as _oc
     import vortexcode.bridge.colab_connector as _cc
     import vortexcode.bridge.free_llm_router as _flr
     import vortexcode.environment.vortex_env as _ve
     import vortexcode.memory.context_memory as _cm
+    import vortexcode.security.permissions as _perm
     import vortexcode.tools.parsing as _pr
+    import vortexcode.tools.tool_catalog as _tc
 
-    for _mod in (_cc, _flr, _cm, _md, _pr, _ve, _ag):
+    # Reload the prompt/tool/security modules FIRST so the freshly reloaded agent
+    # and env pick up the current tool registry and permission profiles.
+    for _mod in (_tc, _mp, _oc, _perm, _cc, _flr, _cm, _md, _pr, _ve, _ag):
         try:
             importlib.reload(_mod)
         except Exception:
@@ -1355,10 +1849,13 @@ def _soft_reload_runtime(runtime: Any, port: int, current_mode: str) -> None:
     else:
         runtime.colab.state.colab_tunnel_url = "auto"
         runtime.colab.state.model_name = _flr.get_free_router().get_preferred_model()
-    play_boot_animation(port, runtime.colab.state.colab_tunnel_url)
-    render_top_memory_context_bar(runtime, port, current_mode)
-    print_help_panel()
-
+    play_boot_animation(
+        port,
+        runtime.colab.state.colab_tunnel_url,
+        current_mode,
+        runtime.env.workspace_dir,
+    )
+    console.print("[dim]↻ runtime перезагружен · /help — команды[/dim]")
 
 def _render_plugins_tables(runtime: Any) -> None:
     """Показать все плагины: встроенные модульные и пользовательские из plugins/."""
@@ -1400,6 +1897,168 @@ def _render_plugins_tables(runtime: Any) -> None:
             "Добавьте plugins/<имя>.py с переменной `plugin`.[/yellow]"
         )
 
+def _clear_terminal_for_clean_ui() -> None:
+    if os.environ.get("VORTEX_CLEAN_UI", "1").strip().lower() in ("0", "false", "no", "off"):
+        return
+    try:
+        if sys.stdout.isatty():
+            sys.stdout.write("\033[3J\033[2J\033[H")
+            sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def _attachment_context(runtime: Any) -> str:
+    try:
+        block = runtime.env.attachments.render_for_prompt(include_base64_images=False)
+    except Exception:
+        return ""
+    if not block or "No extra attachments" in block or "No attachments currently loaded" in block:
+        return ""
+    return block
+
+
+_VISION_MARKERS = (
+    "gpt-4o", "gpt-4.1", "gpt-4.5", "gemini", "claude", "vision",
+    "llava", "qwen-vl", "qwen2.5-vl", "pixtral", "mistral-small-3", "grok-2-vision",
+)
+
+
+def _model_supports_vision(model: Any) -> bool:
+    if model is None or getattr(model, "source", "") != "cloud":
+        return False
+    label = f"{getattr(model, 'provider', '')} {getattr(model, 'model_name', '')} {getattr(model, 'name', '')}".lower()
+    return any(marker in label for marker in _VISION_MARKERS)
+
+
+def _chat_messages(runtime: Any, text: str, system: str) -> list[dict[str, Any]]:
+    """Build messages with documents and, when the cloud model supports it, images."""
+
+    from vortexcode.model_center import get_center
+
+    attachments = _attachment_context(runtime)
+    user_text = text + (("\n\n" + attachments) if attachments else "")
+    active = None
+    try:
+        active = get_center().resolve_active_model()
+    except Exception:
+        active = None
+    content: Any = user_text
+    if _model_supports_vision(active):
+        parts: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
+        for record in getattr(runtime.env.attachments, "records", []):
+            if getattr(record, "kind", "") == "image" and getattr(record, "base64_data", ""):
+                parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{record.mime_type};base64,{record.base64_data}"},
+                    }
+                )
+        if len(parts) > 1:
+            content = parts
+    return [{"role": "system", "content": system}, {"role": "user", "content": content}]
+
+
+def _render_shell_header(runtime: Any, current_mode: str) -> None:
+    from vortexcode.model_center import get_center
+
+    active = None
+    try:
+        active = get_center().registry.get_active()
+    except Exception:
+        active = None
+    model = active.name if active is not None else "Free LLM Pool (auto)"
+    ui_mode = getattr(runtime, "ui_mode", "build").upper()
+    now = __import__("time").strftime("%H:%M:%S")
+    console.print(
+        Panel(
+            f"[bold bright_cyan]V O R T E X C O D E[/bold bright_cyan]   [dim]AI Model Center[/dim]\n"
+            f"[bold]{ui_mode}[/bold] mode · model: [bright_green]{rich_escape(model)}[/bright_green] · "
+            f"[dim]{now}[/dim] · workspace: [dim]{rich_escape(str(runtime.env.workspace_dir))}[/dim]",
+            border_style="bright_cyan",
+            box=box.ROUNDED,
+            padding=(0, 1),
+        )
+    )
+
+
+def _start_project_for_task(runtime: Any, task_text: str, entry_hint: str = "") -> Any:
+    from vortexcode.projects.packager import prepare_project, project_name_for
+
+    name = project_name_for(task_text)
+    project = prepare_project(name)
+    runtime.active_project = project
+    runtime.project_entry_hint = entry_hint
+    runtime._project_prev = (runtime.env.desktop_dir, runtime.env.cwd)
+    runtime.env.desktop_dir = Path(project.directory)
+    runtime.env.cwd = Path(project.directory)
+    return project
+
+
+def _finish_project(runtime: Any, new_files: list[str]) -> None:
+    from vortexcode.projects.packager import finalize_project
+
+    project = getattr(runtime, "active_project", None)
+    prev = getattr(runtime, "_project_prev", None)
+    if project is None:
+        return
+    try:
+        info = finalize_project(
+            project.name,
+            project.directory,
+            entry=getattr(runtime, "project_entry_hint", "") or None,
+            extra_files=new_files,
+        )
+        console.print(
+            Panel(
+                f"[bold]🔗 Папка проекта:[/bold] [link={info.file_url}]{rich_escape(info.file_url)}[/link]\n"
+                f"[bold]🚀 Запускатель:[/bold] [link={Path(info.launcher).as_uri()}]{rich_escape(info.launcher)}[/link]\n"
+                f"[bold]🖱 Ярлык:[/bold] {rich_escape(info.shortcut or '—')}\n"
+                f"[bold]▶ Файл запуска:[/bold] {rich_escape(info.entry)}\n"
+                + (f"[yellow]{rich_escape('; '.join(info.warnings))}[/yellow]" if info.warnings else ""),
+                title="📦 Проект собран",
+                border_style="bright_green",
+            )
+        )
+        try:
+            runtime.env.memory.add_fact(f"Проект {info.name}: {info.directory}")
+        except Exception:
+            pass
+    except Exception as exc:
+        console.print(f"[yellow]⚠️ Не удалось собрать ярлык проекта: {rich_escape(str(exc))}[/yellow]")
+    finally:
+        if prev is not None:
+            try:
+                runtime.env.desktop_dir, runtime.env.cwd = prev
+            except Exception:
+                pass
+        runtime.active_project = None
+        runtime._project_prev = None
+
+
+def _run_plan_mode(runtime: Any, task_text: str) -> None:
+    from vortexcode.formatting import clean_model_text
+    from vortexcode.model_center import get_center
+
+    plan_system = (
+        "Ты в режиме PLAN (как в Claude Code). Составь конкретный пошаговый план. "
+        "НЕ создавай и не изменяй файлы, НЕ вызывай инструменты. "
+        "Укажи файлы, действия, порядок и проверки. Отвечай кратко по-русски."
+    )
+    try:
+        with console.status("[cyan]📋 Составляю план…[/cyan]", spinner="dots"):
+            result = get_center().chat(_chat_messages(runtime, task_text, plan_system))
+        plan = clean_model_text(str(result.get("content") or "")).strip()
+    except Exception as exc:
+        console.print(f"[bold red]План не составлен:[/bold red] {rich_escape(str(exc))}")
+        return
+    if not plan:
+        console.print("[yellow]Модель вернула пустой план.[/yellow]")
+        return
+    runtime.last_plan = plan
+    console.print(Panel(rich_escape(plan), title="📋 ПЛАН (PLAN MODE)", border_style="bright_magenta"))
+    console.print("[dim]Проверь план. Для выполнения: /build и напиши «выполни план».[/dim]")
+
 
 def run_interactive_shell(
     workspace_dir: Path = Path("."),
@@ -1414,6 +2073,9 @@ def run_interactive_shell(
     if runtime is None:
         runtime = start_background_client_port(workspace_dir=workspace_dir, port=port)
     current_mode = initial_mode
+    runtime.ui_mode = getattr(runtime, "ui_mode", "build")
+    runtime.last_plan = getattr(runtime, "last_plan", "")
+    _clear_terminal_for_clean_ui()
     pt_session, _ = _create_prompt_session(runtime)
 
     from vortexcode.bridge.colab_connector import (
@@ -1439,7 +2101,12 @@ def run_interactive_shell(
         resolved_m = resolve_colab_model_name(cand_url, effective_model)
         runtime.colab.register_node(cand_url, model_name=resolved_m)
         model_name = resolved_m
-        play_boot_animation(port, runtime.colab.state.colab_tunnel_url)
+        play_boot_animation(
+            port,
+            runtime.colab.state.colab_tunnel_url,
+            current_mode,
+            workspace_dir,
+        )
         ready, final_m, status_c = ensure_colab_warmed(
             runtime.colab.state.colab_tunnel_url,
             runtime.colab.state.model_name,
@@ -1455,12 +2122,12 @@ def run_interactive_shell(
     else:
         runtime.colab.state.colab_tunnel_url = "auto"
         runtime.colab.state.model_name = free_router.get_preferred_model()
-        play_boot_animation(port, "auto")
+        play_boot_animation(port, "auto", current_mode, workspace_dir)
         console.print(
-            "[bold green]🌐 Активен пул бесплатных LLM API (без Colab и ключей):[/bold green] "
-            "[cyan]DeepSeek-V4 / North-Mini-Code / Nemotron-550B / Codestral / GPT-5.6 / Qwen3.8[/cyan]\n"
-            "[dim]При лимите (429) или сбое провайдера агент автоматически переключается на следующую модель (`/models` — список).[/dim]"
+            "[dim]LLM: Free Pool Auto (failover) · /models — список моделей[/dim]"
         )
+
+    _render_shell_header(runtime, current_mode)
 
     for att in attachments or []:
         try:
@@ -1468,22 +2135,18 @@ def run_interactive_shell(
         except Exception as exc:
             console.print(f"[yellow]⚠️ Не удалось прикрепить {att}: {exc}[/yellow]")
 
-    render_top_memory_context_bar(runtime, port, current_mode)
-    print_help_panel()
+    from vortexcode.launcher.boot import boot_completed
+
+    skip_first_status = boot_completed()
+    first_prompt = True
 
     while True:
         try:
             _ensure_sane_terminal()
-            mem_stats = runtime.env.memory.get_summary_stats()
-            att_count = len(runtime.env.attachments.records)
-            files_count = len(mem_stats["pinned_files"])
-            chat_title = str(mem_stats.get("chat_title") or "Чат")
-            if len(chat_title) > 22:
-                chat_title = chat_title[:21] + "…"
-            console.print(
-                f"\n[bold bright_cyan]╔═[/bold bright_cyan][bold magenta]vortex({current_mode})[/bold magenta]"
-                f"[dim][💬:#{mem_stats.get('chat_num', 1)} {rich_escape(chat_title)} | 🧠:{mem_stats['turns']} | 📂:{files_count} | 📎:{att_count}][/dim]"
-            )
+            if not (first_prompt and skip_first_status):
+                console.print("")
+                render_status_bar(runtime, port, current_mode)
+            first_prompt = False
             user_in = _read_user_input(pt_session).strip()
         except (KeyboardInterrupt, EOFError):
             console.print("\n[bold yellow]Выход из VortexCode. До встречи![/bold yellow]")
@@ -1568,9 +2231,8 @@ def run_interactive_shell(
                     )
                 continue
 
-            if low == "/help":
-                render_top_memory_context_bar(runtime, port, current_mode)
-                print_help_panel()
+            if low == "/help" or low.startswith("/help "):
+                print_help_panel(full=low.endswith(" all"))
                 continue
 
             if low in ("/sandbox", "/test") or low.startswith(("/sandbox ", "/test ")):
@@ -1593,6 +2255,29 @@ def run_interactive_shell(
                 url = f"http://127.0.0.1:{port}"
                 console.print(f"[green]🌐 Открываю веб-интерфейс и инспектор: {url}[/green]")
                 webbrowser.open(url)
+                continue
+
+            if low.startswith("/open "):
+                from vortexcode.desktop import open_with_default
+
+                target = user_in[6:].strip().strip("\"'<>")
+                p_open = Path(target).expanduser()
+                if not p_open.is_absolute() and not p_open.exists():
+                    p_open = Path(runtime.env.workspace_dir) / p_open
+                if p_open.exists() and open_with_default(p_open.resolve()):
+                    console.print(f"[green]🖥️ Открыл в системном приложении: {p_open}[/green]")
+                else:
+                    console.print(f"[yellow]Не удалось открыть `{target}` (файл не найден или нет GUI).[/yellow]")
+                continue
+
+            if low.startswith("/browser "):
+                from vortexcode.desktop import open_in_browser
+
+                burl = user_in[len("/browser "):].strip()
+                if open_in_browser(burl):
+                    console.print(f"[green]🌐 Открыл в браузере: {burl}[/green]")
+                else:
+                    console.print("[yellow]Браузер недоступен (нет xdg-open/GUI).[/yellow]")
                 continue
 
             if low in ("/chats", "/чаты", "/menu", "/back", "/chat"):
@@ -1679,7 +2364,13 @@ def run_interactive_shell(
 
             if low == "/memory":
                 render_top_memory_context_bar(runtime, port, current_mode)
-                ctx_text = runtime.env.memory.md_path.read_text(encoding="utf-8", errors="replace")
+                from vortexcode.security import redact_secrets
+
+                ctx_text = redact_secrets(
+                    runtime.env.memory.md_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                )
                 console.print(Panel(ctx_text, title=f"🧠 Память ИИ ({runtime.env.memory.md_path})", border_style="bright_cyan"))
                 continue
 
@@ -1697,8 +2388,155 @@ def run_interactive_shell(
                 render_top_memory_context_bar(runtime, port, current_mode)
                 continue
 
-            if low in ("/models", "/apis", "/pool"):
-                _render_free_models_table()
+            if low in ("/plan", "/планировать") or low.startswith(("/plan ", "/planning ")):
+                plan_task = user_in.split(None, 1)[1].strip() if len(user_in.split(None, 1)) > 1 else ""
+                if plan_task:
+                    _run_plan_mode(runtime, plan_task)
+                else:
+                    runtime.ui_mode = "plan"
+                    console.print("[bold magenta]📋 PLAN MODE: только план, без изменения файлов. /build — вернуться.[/bold magenta]")
+                continue
+
+            if low in ("/build", "/сборка") or low.startswith(("/build ", "/execute ")):
+                runtime.ui_mode = "build"
+                build_task = user_in.split(None, 1)[1].strip() if len(user_in.split(None, 1)) > 1 else ""
+                console.print("[bold green]🔨 BUILD MODE: выполнение задачи и работа с файлами.[/bold green]")
+                if not build_task:
+                    continue
+                user_in = build_task
+                low = user_in.lower()
+
+            if low in ("/mp", "/model-pick", "/mpl") or low.startswith(("/mp ", "/model-pick ")):
+                models = _render_registry_table()
+                if not models:
+                    continue
+                try:
+                    choice = console.input("[bold cyan]Модель (номер, Enter — отмена): [/bold cyan]").strip()
+                except (KeyboardInterrupt, EOFError):
+                    continue
+                if choice:
+                    _use_registry_model(choice, runtime=runtime)
+                continue
+
+            if low == "/project" or low.startswith("/project "):
+                from vortexcode.projects.packager import copy_files_to_project
+
+                parts_p = user_in.split()
+                name_p = parts_p[1] if len(parts_p) > 1 else ""
+                entry_arg = parts_p[2] if len(parts_p) > 2 else ""
+                source_file: Path | None = None
+                if entry_arg:
+                    candidate = Path(entry_arg).expanduser()
+                    if candidate.is_file():
+                        source_file = candidate.resolve()
+                if source_file is None and runtime.env.open_file:
+                    try:
+                        if Path(runtime.env.open_file).is_file():
+                            source_file = Path(runtime.env.open_file).resolve()
+                    except Exception:
+                        source_file = None
+                try:
+                    if source_file is not None:
+                        files_p = [str(source_file)]
+                        req = source_file.parent / "requirements.txt"
+                        if req.is_file():
+                            files_p.append(str(req))
+                        info = copy_files_to_project(
+                            name_p or source_file.stem,
+                            files_p,
+                            entry=source_file.name,
+                        )
+                    else:
+                        source_dir = Path(runtime.env.cwd).resolve()
+                        if source_dir == runtime.env.harness_root:
+                            raise ValueError("Открой файл или укажи путь: /project <имя> <файл>.")
+                        files_p = [
+                            str(pth)
+                            for pth in sorted(source_dir.iterdir())
+                            if pth.is_file()
+                            and not pth.name.startswith(".")
+                            and pth.suffix.lower() in {".py", ".js", ".html", ".css", ".json", ".md", ".txt", ".sh", ".cmd", ".bat", ".ipynb", ".toml"}
+                        ][:40]
+                        if not files_p:
+                            raise ValueError("В текущей папке нет файлов проекта.")
+                        info = copy_files_to_project(name_p or source_dir.name, files_p)
+                    console.print(
+                        Panel(
+                            f"[bold]🔗 Папка:[/bold] [link={info.file_url}]{rich_escape(info.file_url)}[/link]\n"
+                            f"[bold]🚀 Запуск:[/bold] {rich_escape(info.launcher)}\n"
+                            f"[bold]🖱 Ярлык:[/bold] {rich_escape(info.shortcut)}\n"
+                            f"[bold]▶ Файл:[/bold] {rich_escape(info.entry)}",
+                            title="📦 Проект собран",
+                            border_style="bright_green",
+                        )
+                    )
+                except Exception as exc:
+                    console.print(f"[bold red]Ошибка сборки проекта:[/bold red] {rich_escape(str(exc))}")
+                continue
+
+            if low.startswith(("/photo ", "/image ", "/img ", "/doc ", "/document ")):
+                target = user_in.split(None, 1)[1].strip() if len(user_in.split(None, 1)) > 1 else ""
+                if not target:
+                    console.print("[yellow]Использование: /photo <путь> или /doc <путь>[/yellow]")
+                    continue
+                try:
+                    rec = runtime.env.attachments.attach_path(target)
+                    kind = "🖼️ фото" if rec.kind == "image" else "📄 документ"
+                    console.print(f"[bold green]{kind} прикреплён:[/bold green] {rich_escape(rec.name)} [dim]({rec.size_bytes} байт)[/dim]")
+                    if rec.kind == "image":
+                        console.print("[dim]Изображение будет передано модели, если она поддерживает vision; иначе будет доступно как вложение.[/dim]")
+                except Exception as exc:
+                    console.print(f"[bold red]Ошибка вложения:[/bold red] {rich_escape(str(exc))}")
+                continue
+
+            if low == "/chat" or low.startswith(("/chat ", "/ask ")) or low.startswith("/чат "):
+                chat_text = user_in.split(None, 1)[1].strip() if len(user_in.split(None, 1)) > 1 else ""
+                if not chat_text:
+                    console.print("[yellow]Использование: `/chat <сообщение>` — обычный чат без агентных файловых действий.[/yellow]")
+                    continue
+                from vortexcode.model_center import get_center
+
+                try:
+                    with console.status("[cyan]Отвечаю через активную модель…[/cyan]", spinner="dots"):
+                        chat_res = get_center().chat(
+                            _chat_messages(runtime, chat_text, "Ты VortexCode. Отвечай кратко по-русски.")
+                        )
+                    console.print(
+                        Panel(
+                            rich_escape(str(chat_res.get("content") or "")),
+                            title=f"💬 {rich_escape(str(chat_res.get('provider') or 'model'))} · {rich_escape(str(chat_res.get('model') or ''))}",
+                            border_style="bright_cyan",
+                        )
+                    )
+                    try:
+                        runtime.env.memory.add_turn(str(user_in), str(chat_res.get("content") or ""))
+                    except Exception:
+                        pass
+                except Exception as exc:
+                    console.print(f"[bold red]Ошибка чата:[/bold red] {rich_escape(str(exc))}")
+                continue
+
+            if low in ("/center", "/model-center", "/ai", "/центр") or low.startswith(("/center ", "/model-center ", "/ai ")):
+                try:
+                    _center_command(user_in, runtime=runtime)
+                except Exception as exc:
+                    console.print(f"[bold red]AI Model Center:[/bold red] {rich_escape(str(exc))}")
+                continue
+
+            if low == "/use" or low.startswith("/use "):
+                arg_use = user_in.split(None, 1)[1].strip() if len(user_in.split(None, 1)) > 1 else ""
+                try:
+                    if not arg_use:
+                        _render_registry_table()
+                    else:
+                        _use_registry_model(arg_use, runtime=runtime)
+                except Exception as exc:
+                    console.print(f"[bold red]AI Model Center:[/bold red] {rich_escape(str(exc))}")
+                continue
+
+            if low in ("/models", "/apis", "/pool") or low.startswith(("/models ", "/apis ", "/pool ")):
+                sub_models = user_in.split(None, 1)[1].strip().lower() if len(user_in.split(None, 1)) > 1 else ""
+                _render_free_models_table(check=(sub_models in ("check", "probe", "recheck", "проверка", "проверить")))
                 continue
 
             if low == "/model" or low.startswith("/model "):
@@ -1707,12 +2545,71 @@ def run_interactive_shell(
                 arg_m = user_in[6:].strip() if len(user_in) > 6 else ""
                 router = get_free_router()
                 if not arg_m:
+                    try:
+                        from vortexcode.model_center import get_center
+
+                        if get_center().registry_models():
+                            _render_registry_table()
+                            console.print("")
+                    except Exception:
+                        pass
                     _render_free_models_table()
+                    continue
+                if arg_m.lower() not in ("single", "lock", "unlock", "one", "одна") and not arg_m.lower().startswith(("lock ", "single ", "check ", "probe ", "проверка ")):
+                    try:
+                        from vortexcode.model_center import get_center
+
+                        center = get_center()
+                        registry_model = center.registry.find(arg_m)
+                        if registry_model is not None and (
+                            arg_m.startswith(("local:", "cloud:", "colab:", "notebook:", "free-router:"))
+                            or ":" not in arg_m
+                        ):
+                            _use_registry_model(registry_model.id, runtime=runtime)
+                            continue
+                    except Exception:
+                        pass
+                if arg_m.lower() in ("single", "lock", "unlock", "one", "одна"):
+                    cur_pref = router.get_preferred_model()
+                    if arg_m.lower() in ("unlock", "one", "одна") or cur_pref in ("auto", ""):
+                        msg = router.set_single_model(None)
+                    else:
+                        msg = router.set_single_model(cur_pref)
+                    console.print(f"[bold green]{rich_escape(msg)}[/bold green]")
+                    continue
+                if arg_m.lower().startswith(("lock ", "single ")):
+                    target_m = arg_m.split(None, 1)[1].strip()
+                    try:
+                        msg = router.set_single_model(target_m)
+                        console.print(f"[bold green]✅ {rich_escape(msg)}[/bold green]")
+                    except Exception as exc:
+                        console.print(f"[bold red]Ошибка:[/bold red] {exc}")
+                    continue
+                if arg_m.lower().startswith(("check ", "probe ", "проверка ")):
+                    target_m = arg_m.split(None, 1)[1].strip()
+                    with console.status(f"[cyan]🔵 Проверяю {rich_escape(target_m)}...[/cyan]", spinner="dots"):
+                        rec = router.check_model(target_m, timeout=10.0)
+                    if rec is None:
+                        console.print(f"[yellow]Модель `{rich_escape(target_m)}` не найдена в пуле.[/yellow]")
+                    else:
+                        emoji, style = _UNIFIED_STATUS_BADGES.get(
+                            "active" if rec.get("ok") else str(rec.get("status")), ("🔴", "bold red")
+                        )
+                        console.print(
+                            f"[{style}]{emoji} {rich_escape(rec['id'])}: код {rec.get('code')}, "
+                            f"{rec.get('latency_ms')} мс{(' — ' + rich_escape(str(rec.get('error')))) if rec.get('error') else ''}[/{style}]"
+                        )
                     continue
                 try:
                     msg = router.set_preferred_model(arg_m)
                     runtime.colab.state.colab_tunnel_url = "auto"
                     runtime.colab.state.model_name = router.get_preferred_model()
+                    try:
+                        from vortexcode.model_center import get_center
+
+                        get_center().registry.clear_active()
+                    except Exception:
+                        pass
                     console.print(f"[bold green]✅ {msg}[/bold green]")
                     render_top_memory_context_bar(runtime, port, current_mode)
                 except Exception as exc:
@@ -1726,7 +2623,7 @@ def run_interactive_shell(
                 if len(parts_k) < 3:
                     console.print(
                         "[yellow]Использование: `/apikey <провайдер> <ключ>`\n"
-                        "Бесплатные провайдеры (`awesome-free-llm-apis`): `groq`, `gemini`, `openrouter`, `zai`, `cohere`, `nvidia`, `kilo`, `llm7`.\n"
+                        "Бесплатные провайдеры: `groq`, `gemini`, `openrouter`, `cerebras`, `mistral`, `zai`, `cohere`, `nvidia`, `github`, `kilo`, `llm7`.\n"
                         "Чтобы удалить ключ: `/apikey <провайдер> clear`.[/yellow]"
                     )
                     continue
@@ -1747,12 +2644,60 @@ def run_interactive_shell(
                 )
 
                 parts = user_in.split()
+                if len(parts) >= 2 and parts[1].lower() in ("login", "auth", "авторизация", "войти"):
+                    try:
+                        from vortexcode.model_center import get_center
+
+                        center = get_center()
+                        snapshot = center.colab_auth_start()
+                    except Exception as exc:
+                        console.print(f"[bold red]Авторизация недоступна:[/bold red] {exc}")
+                        console.print("[dim]Установите CLI: Model Center → Google Colab → Install CLI, или: uv tool install google-colab-cli[/dim]")
+                        continue
+                    url = snapshot.get("url") or ""
+                    console.print(
+                        Panel(
+                            f"Откройте ссылку в браузере:\n[bold cyan]{rich_escape(url or 'ссылка появится ниже')}[/bold cyan]\n\n"
+                            "После входа Google выдаст одноразовый код — вставьте его ниже.\n"
+                            "Пароль Google вводится только на официальной странице Google.",
+                            title="🔐 Google OAuth (официальный Colab CLI)",
+                            border_style="bright_cyan",
+                        )
+                    )
+                    try:
+                        code = console.input("[bold cyan]Одноразовый код Google: [/bold cyan]").strip()
+                    except (KeyboardInterrupt, EOFError):
+                        console.print("[yellow]Авторизация отменена.[/yellow]")
+                        continue
+                    if not code:
+                        console.print("[yellow]Код не введён.[/yellow]")
+                        continue
+                    center.colab_auth_code(code)
+                    with console.status("[cyan]Завершаю авторизацию Google…[/cyan]", spinner="dots"):
+                        result = center.colab_auth_wait(timeout=180.0)
+                    if result.get("status") == "authenticated":
+                        console.print("[bold green]✅ Google авторизован. Токен сохранён CLI.[/bold green]")
+                    else:
+                        console.print(f"[bold red]Авторизация не завершена:[/bold red] {rich_escape(str(result.get('error') or result.get('status')))}")
+                    continue
                 if len(parts) >= 2 and parts[1].lower() in ("off", "free", "pool", "clear", "none"):
                     runtime.colab.state.colab_tunnel_url = "auto"
                     runtime.colab.state.model_name = get_free_router().get_preferred_model()
+                    try:
+                        from vortexcode.model_center import get_center
+
+                        get_center().registry.clear_active()
+                    except Exception:
+                        pass
                     console.print("[bold green]🌐 Colab отключён — активен режим Free LLM API Pool (auto).[/bold green]")
                     render_top_memory_context_bar(runtime, port, current_mode)
                     continue
+                try:
+                    from vortexcode.model_center import get_center
+
+                    get_center().registry.clear_active()
+                except Exception:
+                    pass
                 pref_model = runtime.colab.state.model_name or model_name
                 if len(parts) < 2 or parts[1].lower() in ("auto", "scan", "find", "поиск"):
                     console.print("[cyan]🔄 Автоматический поиск активного сервера Google Colab...[/cyan]")
@@ -1802,12 +2747,23 @@ def run_interactive_shell(
 
             if user_in.startswith("/mode"):
                 parts = user_in.split()
-                if len(parts) > 1 and parts[1].lower() in ("coder", "swe", "cybersec", "audit", "hybrid"):
+                if len(parts) > 1 and parts[1].lower() in (
+                    "coder",
+                    "swe",
+                    "cybersec",
+                    "audit",
+                    "hybrid",
+                    "docs",
+                    "math-lean",
+                ):
                     current_mode = parts[1].lower()
                     console.print(f"[bold green]🛡️ Режим поведения переключен на:[/bold green] {current_mode.upper()} (профиль кодера)")
                     render_top_memory_context_bar(runtime, port, current_mode)
                 else:
-                    console.print("[yellow]Доступные режимы: /mode coder | /mode swe | /mode hybrid | /mode cybersec | /mode audit[/yellow]")
+                    console.print(
+                        "[yellow]Доступные режимы: /mode coder | /mode swe | /mode hybrid | "
+                        "/mode cybersec | /mode audit | /mode docs | /mode math-lean[/yellow]"
+                    )
                 continue
 
             if low == "/attachments":
@@ -1818,6 +2774,128 @@ def run_interactive_shell(
                         border_style="cyan",
                     )
                 )
+                continue
+
+            if low == "/tools" or low.startswith("/tools "):
+                from vortexcode.tools.tool_catalog import TOOL_SPECS, tools_by_group
+
+                if low.endswith(" check") or low.endswith(" check ").strip():
+                    results = []
+                    handler_map = {
+                        "make_docx": "_handle_make_docx", "make_xlsx": "_handle_make_xlsx",
+                        "make_pptx": "_handle_make_pptx", "make_csv": "_handle_make_csv",
+                        "make_pdf": "_handle_pdf_command", "read_document": "_handle_read_document",
+                        "office_convert": "_handle_office_convert", "pdf_info": "_handle_pdf_command",
+                        "pdf_merge": "_handle_pdf_command", "pdf_split": "_handle_pdf_command",
+                        "pdf_text": "_handle_pdf_command", "pdf_to_docx": "_handle_pdf_command",
+                        "docx_to_pdf": "_handle_pdf_command", "insert": "_handle_insert",
+                        "str_replace_editor": "_handle_str_replace_editor",
+                        "filemap": "_handle_filemap", "find_file": "_handle_find_file",
+                        "search_dir": "_handle_search_dir", "search_file": "_handle_search_file",
+                    }
+                    ok_cnt = 0
+                    for spec in TOOL_SPECS:
+                        attr = handler_map.get(spec.name)
+                        if attr:
+                            ok = hasattr(runtime.env, attr)
+                        else:
+                            ok = True  # shell/plugin fallback
+                        ok_cnt += int(ok)
+                        results.append((spec.name, ok))
+                    t = Table(title="🔧 Проверка инструментов", border_style="green")
+                    t.add_column("Инструмент", style="bold bright_cyan")
+                    t.add_column("Статус", justify="center")
+                    for name, ok in results:
+                        t.add_row(name, "[green]✅[/green]" if ok else "[red]❌[/red]")
+                    console.print(t)
+                    console.print(f"[bold green]Готово:[/bold green] {ok_cnt}/{len(results)} инструментов зарегистрированы.")
+                    continue
+                t = Table(
+                    title="🔧 Tool Registry — доступные модели инструменты",
+                    border_style="bright_cyan",
+                )
+                t.add_column("Группа", style="magenta")
+                t.add_column("Инструмент", style="bold bright_cyan")
+                t.add_column("Что делает", style="white")
+                for group, specs in tools_by_group().items():
+                    for i, spec in enumerate(specs):
+                        t.add_row(group if i == 0 else "", spec.name, spec.desc)
+                console.print(t)
+                console.print("[dim]Все они встроены в системный промпт модели. Проверка: /tools check[/dim]")
+                continue
+
+            if low == "/permissions" or low.startswith("/permissions "):
+                from vortexcode.security.permissions import (
+                    DEFAULT_PROFILE,
+                    PROFILES,
+                    describe,
+                    get_profile,
+                    set_profile,
+                )
+
+                arg_perm = user_in[len("/permissions"):].strip().lower()
+                if arg_perm:
+                    try:
+                        new_p = set_profile(arg_perm)
+                        console.print(f"[bold green]✅ Профиль разрешений:[/bold green] {new_p.upper()}")
+                    except ValueError as exc:
+                        console.print(f"[red]{exc}[/red]")
+                        continue
+                cur = get_profile()
+                info = describe(cur)
+                body = [
+                    f"[bold]Профиль:[/bold] {cur.upper()} (по умолчанию {DEFAULT_PROFILE.upper()})",
+                    "[bold green]Разрешено:[/bold green] " + "; ".join(info["allowed"]),
+                    "[bold yellow]Требует подтверждения:[/bold yellow] " + ("; ".join(info["confirm"]) or "—"),
+                    "[bold red]Заблокировано:[/bold red] " + "; ".join(info["blocked"]),
+                ]
+                console.print(Panel("\n".join(body), title="🛡️ Permissions", border_style="cyan"))
+                console.print(f"[dim]Сменить: /permissions <{'|'.join(PROFILES)}>[/dim]")
+                continue
+
+            if low == "/agent" or low.startswith("/agent "):
+                from vortexcode.security.permissions import get_profile
+
+                arg_ag = user_in[len("/agent"):].strip().lower()
+                cfg_info = runtime.load_agent_config(current_mode)
+                if arg_ag in ("on", "auto", "авто", "enable"):
+                    console.print("[bold green]🤖 Агентный режим активен:[/bold green] задачи выполняются автономно по шагам.")
+                body = [
+                    f"[bold]Режим:[/bold] {current_mode.upper()}",
+                    f"[bold]Модель:[/bold] {rich_escape(str(getattr(cfg_info.model, 'name', 'auto')))}",
+                    f"[bold]Max шагов:[/bold] {getattr(cfg_info, 'max_steps', '?')}",
+                    f"[bold]Разрешения:[/bold] {get_profile().upper()}",
+                    "[bold]Автономность:[/bold] план → инструменты → проверка → исправление → результат",
+                    "[dim]/tools — инструменты · /permissions — права · /tasks — задачи[/dim]",
+                ]
+                console.print(Panel("\n".join(body), title="🤖 Agent Mode", border_style="bright_cyan"))
+                continue
+
+            if low == "/tasks" or low.startswith("/tasks "):
+                arg_task = user_in[len("/tasks"):].strip().lower()
+                if arg_task in ("stop", "cancel", "стоп", "отмена"):
+                    console.print("[yellow]⏹️ Текущая генерация останавливается клавишей Esc. Завершённые задачи — в /tasks.[/yellow]")
+                    continue
+                traj_dir = runtime.trajectories_dir
+                files = sorted(traj_dir.glob("*.traj"), key=lambda p: p.stat().st_mtime, reverse=True)[:10] if traj_dir.exists() else []
+                if not files:
+                    console.print("[dim]Завершённых задач пока нет.[/dim]")
+                    continue
+                t = Table(title="🗂️ Задачи (траектории)", border_style="bright_cyan")
+                t.add_column("#", justify="right", style="dim")
+                t.add_column("Задача", style="bold bright_cyan")
+                t.add_column("Шагов", justify="right")
+                t.add_column("Изменён", style="dim")
+                import time as _t
+                for i, f in enumerate(files, start=1):
+                    steps = "?"
+                    try:
+                        data = json.loads(f.read_text(encoding="utf-8"))
+                        steps = str(len(data.get("steps", data if isinstance(data, list) else [])))
+                    except Exception:
+                        pass
+                    t.add_row(str(i), f.name, steps, _t.strftime("%Y-%m-%d %H:%M", _t.localtime(f.stat().st_mtime)))
+                console.print(t)
                 continue
 
             if low == "/plugins" or low == "/plugin":
@@ -1843,6 +2921,106 @@ def run_interactive_shell(
                         console.print(f"[red]Неизвестный плагин `{target_pl}`[/red]")
                 else:
                     console.print("[yellow]Использование: /plugin <name> <on|off> | /plugin list[/yellow]")
+                continue
+
+            if low == "/confirm" or low.startswith("/confirm "):
+                token_c = user_in[len("/confirm") :].strip()
+                pending = getattr(runtime.env, "pending_confirmation", None)
+                if not token_c:
+                    if pending is not None:
+                        console.print(
+                            f"[yellow]Ожидает подтверждения:[/yellow] "
+                            f"{rich_escape(str(getattr(pending, 'risk', '')))}\n"
+                            f"  Цель: {rich_escape(', '.join(getattr(pending, 'targets', []) or ['—']))}\n"
+                            f"  Токен: [bold]`{getattr(pending, 'token', '')}`[/bold]\n"
+                            f"  Введите `/confirm {getattr(pending, 'token', '')}`"
+                        )
+                    else:
+                        console.print("[dim]Нет ожидающих подтверждений.[/dim]")
+                    continue
+                if runtime.env.approve_destructive(token_c):
+                    console.print(
+                        f"[bold green]✅ Подтверждено: `{rich_escape(token_c)}`. "
+                        "Повторите действие.[/bold green]"
+                    )
+                else:
+                    console.print("[red]❌ Неверный токен подтверждения.[/red]")
+                continue
+
+            if low == "/os" or low.startswith("/os "):
+                from vortexcode.launcher.sysinfo import (
+                    OS_CHOICES,
+                    collect_sysinfo,
+                    normalize_os_choice,
+                    render_fastfetch,
+                    render_os_picker,
+                    status_line as sysinfo_status_line,
+                )
+
+                arg_os = user_in[len("/os") :].strip()
+                chosen: str | None = None
+                if arg_os and arg_os.lower() not in ("pick", "menu", "choose", "auto"):
+                    chosen = normalize_os_choice(arg_os) or None
+                    if chosen is None:
+                        keys = ", ".join(choice.key for choice in OS_CHOICES)
+                        console.print(f"[yellow]Неизвестная ОС. Доступно: {keys}[/yellow]")
+                        continue
+                else:
+                    chosen = render_os_picker(console)
+                if chosen is None:
+                    console.print("[dim]ОС не изменена (автоопределение).[/dim]")
+                    continue
+                info = collect_sysinfo(
+                    workspace=runtime.env.workspace_dir,
+                    mode=current_mode,
+                    os_override=chosen,
+                )
+                render_fastfetch(info, console=console)
+                console.print(f"[dim]{rich_escape(sysinfo_status_line(info))}[/dim]")
+                continue
+
+            if low == "/solve" or low.startswith("/solve "):
+                from vortexcode.equations import (
+                    EquationError,
+                    format_report as format_equation_report,
+                    solve_file,
+                )
+
+                arg_sv = user_in[len("/solve") :].strip()
+                parts_sv = arg_sv.split()
+                include_lean = any(
+                    part.lower() in ("--lean", "lean") for part in parts_sv
+                )
+                parts_sv = [
+                    part
+                    for part in parts_sv
+                    if part.lower() not in ("--lean", "lean")
+                ]
+                path_sv = (
+                    Path(parts_sv[0]).expanduser()
+                    if parts_sv
+                    else runtime.env.workspace_dir / "equations.txt"
+                )
+                if not path_sv.is_file():
+                    console.print(
+                        f"[yellow]Файл не найден: {path_sv}. "
+                        "Создайте equations.txt (по одному уравнению в строке) "
+                        "или укажите путь: /solve <файл.txt> [--lean][/yellow]"
+                    )
+                    continue
+                try:
+                    results_sv = solve_file(path_sv, include_lean=include_lean)
+                    console.print(
+                        Panel(
+                            format_equation_report(
+                                results_sv, include_lean=include_lean
+                            ),
+                            title="🧮 Equation Solver",
+                            border_style="bright_magenta",
+                        )
+                    )
+                except (EquationError, OSError) as exc:
+                    console.print(f"[red]Ошибка solve: {exc}[/red]")
                 continue
 
             if low == "/verify" or low.startswith("/verify "):
@@ -1976,6 +3154,74 @@ def run_interactive_shell(
                 runtime.colab.state.model_name = saved_m
 
         task_text = user_in[len("/run ") :].strip() if user_in.startswith("/run ") else user_in
+        if not user_in.startswith("/run") and is_conversational_request(task_text):
+            from vortexcode.formatting import clean_model_text
+            from vortexcode.model_center import get_center
+
+            reply = ""
+            try:
+                conv_system = (
+                    "Ты VortexCode — дружелюбный ассистент в терминале. "
+                    "Это обычный разговор: отвечай кратко по-русски, НЕ создавай файлы, "
+                    "не вызывай инструменты и не выводи служебные заголовки. "
+                    "Если переданы вложения — учитывай их содержимое."
+                )
+                with console.status("[cyan]Отвечаю на вопрос…[/cyan]", spinner="dots"):
+                    response = get_center().chat(_chat_messages(runtime, task_text, conv_system))
+                reply = clean_model_text(str(response.get("content") or ""))
+            except Exception:
+                reply = ""
+            if not reply:
+                reply = (
+                    "Я VortexCode — агент для кода и документов. "
+                    "Могу создать файл, исправить код, собрать отчёт или помочь с Colab-моделью. "
+                    "Опиши задачу или используй `/center`."
+                )
+            console.print(Panel(rich_escape(reply), title="⚡ VortexCode", border_style="bright_cyan"))
+            try:
+                runtime.env.memory.add_turn(str(user_in), reply)
+            except Exception:
+                pass
+            continue
+        if not user_in.startswith("/run") and getattr(runtime, "ui_mode", "build") == "plan":
+            _run_plan_mode(runtime, task_text)
+            continue
+
+        if not user_in.startswith("/run") and is_new_file_request(task_text):
+            suggested = suggested_filename(task_text)
+            project = _start_project_for_task(runtime, task_text, suggested)
+            runtime.env.open_file = None
+            hint = "\n\n[Создай НОВЫЙ файл"
+            if suggested:
+                hint += f" `{suggested}`"
+            hint += f" в папке проекта `{project.directory}`; не редактируй ранее открытые файлы.]"
+            if hint.strip() not in task_text:
+                task_text += hint
+            console.print(
+                f"[dim cyan]🆕 Проект:[/dim cyan] {rich_escape(project.directory)}"
+            )
+        saved_plan = str(getattr(runtime, "last_plan", "") or "")
+        if (
+            getattr(runtime, "ui_mode", "build") == "build"
+            and saved_plan
+            and re.match(r"^(выполни|реализуй|поехали|build|go|сделай)\b", task_text.strip(), re.IGNORECASE)
+        ):
+            task_text = f"Выполни сохранённый план:\n{saved_plan}\n\nТекущий запрос: {task_text}"
+        try:
+            from vortexcode.model_center import get_center
+
+            active_model = get_center().resolve_active_model()
+        except Exception:
+            active_model = None
+        if (
+            (active_model is None or getattr(active_model, "source", "") in ("free-router",))
+            and (_looks_like_document_task(task_text) or len(task_text) > 1200)
+        ):
+            console.print(
+                "[yellow]⚠️ Активна Free LLM Pool с ограниченным контекстом. "
+                "Для больших отчётов/документов используйте Colab или локальную модель: /use <id>.[/yellow]"
+            )
+
         prev_open_f = runtime.env.open_file
         if not task_text.startswith("В файл `"):
             task_text = _detect_and_intercept_raw_code(runtime, task_text)
@@ -1992,6 +3238,13 @@ def run_interactive_shell(
             except Exception:
                 pass
         cfg = runtime.load_agent_config(current_mode)
+        # Auto-route document/file-creation tasks to DOCS mode: this activates the
+        # DOCS verification gate, so a refusal or a text-only answer without a real
+        # created file is rejected and the model is pushed to actually use tools.
+        if current_mode not in ("cybersec", "audit", "math-lean") and _looks_like_document_task(task_text):
+            from vortexcode.agent.mode_prompts import apply_mode_overrides
+
+            cfg = apply_mode_overrides(cfg, "docs")
         if active_colab and active_colab.lower() not in ("auto", "free", "pool") and active_colab.startswith(("http://", "https://")):
             if hasattr(cfg.model, "colab_url"):
                 cfg.model.colab_url = active_colab
@@ -2013,6 +3266,7 @@ def run_interactive_shell(
         else:
             ps = TextProblemStatement(text=task_text)
 
+        files_before = set(runtime.env.edited_files)
         try:
             res = agent.run(
                 env=runtime.env,
@@ -2020,8 +3274,39 @@ def run_interactive_shell(
                 output_dir=runtime.trajectories_dir,
                 interactive_shell=True,
             )
+        except Exception:
+            prev = getattr(runtime, "_project_prev", None)
+            if prev is not None:
+                try:
+                    runtime.env.desktop_dir, runtime.env.cwd = prev
+                except Exception:
+                    pass
+            runtime.active_project = None
+            runtime._project_prev = None
+            raise
         finally:
             _ensure_sane_terminal()
+
+        # Report the files this turn actually created/modified (verifiable paths).
+        new_files = sorted(set(runtime.env.edited_files) - files_before)
+        if getattr(runtime, "active_project", None) is not None:
+            _finish_project(runtime, new_files)
+        existing = [f for f in new_files if Path(f).exists()]
+        if existing:
+            lines = []
+            for f in existing[:12]:
+                try:
+                    size = Path(f).stat().st_size
+                    lines.append(f"  • {f} ({size} байт)")
+                except OSError:
+                    lines.append(f"  • {f}")
+            console.print(
+                Panel(
+                    "\n".join(lines),
+                    title="📂 Созданные/изменённые файлы",
+                    border_style="green",
+                )
+            )
 
         # Compact 1-line memory footer (do NOT re-print top status box after every turn)
         new_stats = runtime.env.memory.get_summary_stats()

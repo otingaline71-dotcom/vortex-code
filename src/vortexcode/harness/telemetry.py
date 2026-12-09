@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from vortexcode.agent.hooks.abstract import AbstractAgentHook
+from vortexcode.security import redact_secrets
 from vortexcode.types import AgentInfo, StepOutput, Trajectory
 
 
@@ -164,7 +165,7 @@ class HarnessTracer:
                     "run_id": run_id,
                     "phase": phase,
                     "iso_time": iso,
-                    "payload": fragment_payload[:20000],
+                    "payload": redact_secrets(fragment_payload)[:20000],
                 }
                 try:
                     with (run_dir / "fragments.jsonl").open("a", encoding="utf-8") as fh:
@@ -180,14 +181,14 @@ class HarnessTracer:
                 iso_time=iso,
                 agent_role=agent_role,
                 phase=phase,
-                command=command[:240],
+                command=redact_secrets(command)[:240],
                 status=status,
                 duration_ms=round(float(duration_ms), 2),
                 lint_passed=lint_passed,
                 tests_passed=tests_passed,
                 diff_files=list(diff_files or []),
-                detail=detail[:800],
-                error_excerpt=error_excerpt[:600],
+                detail=redact_secrets(detail)[:800],
+                error_excerpt=redact_secrets(error_excerpt)[:600],
                 fragment_id=frag_id,
                 metadata=dict(metadata or {}),
             )

@@ -107,8 +107,19 @@ class ColabBridgeModelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class RegistryModelConfig(BaseModel):
+    name: str = "registry"
+    model_id: str = ""
+    temperature: float = 0.2
+    top_p: float = 0.9
+    max_tokens: int = 2048
+    num_ctx: int = 8192
+    type: Literal["registry"] = "registry"
+    model_config = ConfigDict(extra="forbid")
+
+
 ModelConfig = Annotated[
-    ColabBridgeModelConfig | HumanModelConfig,
+    ColabBridgeModelConfig | HumanModelConfig | RegistryModelConfig,
     Field(discriminator="type"),
 ]
 
@@ -1230,7 +1241,7 @@ class ColabBridgeModel(AbstractModel):
                 "Твой ответ оборвался. Последние строки уже написанного тобой фрагмента:\n"
                 f"--- КОНЕЦ ХВОСТА ---\n{tail_anchor}\n--- КОД НЕ ЗАКРЫТ ---\n\n"
                 "ЗАПРЕЩЕНО:\n"
-                "- писать `DISCUSSION`, писать заново `write_file` или `edit`, открывать ``` заново, повторять уже написанный код.\n"
+                "- писать служебные метки, начинать заново `write_file` или `edit`, открывать ``` заново, повторять уже написанный код.\n"
                 "НУЖНО ТОЛЬКО:\n"
                 f"- продолжить СТРОГО со следующей строки после хвоста, дописать остаток до конца, поставить `{end_marker}` и закрыть ```."
             )
@@ -1549,7 +1560,116 @@ class ColabBridgeModel(AbstractModel):
         return {"message": "```\nsubmit Offline mode.\n```"}
 
 
+class RegistryModel(AbstractModel):
+    """Route chat/agent requests through the unified AI Model Center registry."""
+
+    def __init__(self, config: RegistryModelConfig, tools: ToolConfig):
+        super().__init__(config, tools)
+        self.config: RegistryModelConfig = config
+
+    @staticmethod
+    def _to_messages(history: History) -> list[dict[str, Any]]:
+        messages: list[dict[str, Any]] = []
+        for item in history or []:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "user").strip().lower()
+            if role not in ("system", "user", "assistant", "tool"):
+                role = "user"
+            content = item.get("content", "")
+            if isinstance(content, list):
+                content = " ".join(
+                    str(part.get("text", "")) if isinstance(part, dict) else str(part)
+                    for part in content
+                )
+            text = str(content)
+            if not text.strip():
+                continue
+            messages.append({"role": role, "content": text})
+        return messages
+
+    def query(self, history: History, action_prompt: str = "> ") -> dict[str, Any]:
+        from vortexcode.formatting import StreamSanitizer, ThinkingSpinner, clean_model_text, contains_tool_command
+        from vortexcode.model_center import get_center
+
+        messages = self._to_messages(history)
+        center = get_center()
+        model_id = self.config.model_id or None
+        self.stats.api_calls += 1
+        parts: list[str] = []
+        sanitizer = StreamSanitizer()
+        spinner = ThinkingSpinner("Vortex думает").start()
+        first_chunk = True
+        try:
+            for chunk in center.stream_chat(
+                messages,
+                model_id=model_id,
+                temperature=self.config.temperature,
+                top_p=self.config.top_p,
+                max_tokens=self.config.max_tokens,
+            ):
+                if first_chunk and chunk:
+                    spinner.stop()
+                    first_chunk = False
+                parts.append(chunk)
+                sys.stdout.write(sanitizer.feed(chunk))
+                sys.stdout.flush()
+            spinner.stop()
+            tail = sanitizer.finish()
+            if tail:
+                sys.stdout.write(tail)
+            sys.stdout.flush()
+            raw_text = "".join(parts).strip()
+            if not raw_text:
+                raise RuntimeError("Модель вернула пустой ответ.")
+            cleaned = clean_model_text(raw_text) or raw_text
+            self.last_streamed_text = cleaned
+            try:
+                self.stats.tokens_received += max(1, len(cleaned) // 4)
+            except Exception:
+                pass
+            return {"message": raw_text if contains_tool_command(raw_text) else cleaned}
+        except KeyboardInterrupt:
+            spinner.stop()
+            raw_text = "".join(parts).strip()
+            text = clean_model_text(raw_text)
+            sys.stdout.write("\n⏹️ [Генерация остановлена]\n")
+            sys.stdout.flush()
+            return {"message": text or "submit [Генерация остановлена пользователем.]"}
+        except Exception as exc:
+            spinner.stop()
+            if "".join(parts).strip():
+                raw_text = "".join(parts).strip()
+                self.last_streamed_text = clean_model_text(raw_text) or raw_text
+                return {"message": raw_text}
+            sys.stdout.write(
+                f"\n⚠️ [Модель {model_id or 'active'} недоступна: {exc}. "
+                "Переключаюсь на Free LLM API Pool.]\n"
+            )
+            sys.stdout.flush()
+            try:
+                result = center.chat(
+                    messages,
+                    model_id="free-router:auto",
+                    temperature=self.config.temperature,
+                    top_p=self.config.top_p,
+                    max_tokens=self.config.max_tokens,
+                )
+                text = clean_model_text(str(result.get("content") or ""))
+                self.last_streamed_text = text
+                return {"message": text}
+            except Exception as fallback_exc:
+                return {
+                    "message": (
+                        "submit [Модель и Free LLM API Pool недоступны. "
+                        f"Причина: {exc}; резерв: {fallback_exc}]"
+                    )
+                }
+
+
 def get_model(config: ModelConfig, tools: ToolConfig) -> AbstractModel:
     if config.type == "human":
         return HumanModel(config, tools)
+    if config.type == "registry":
+        return RegistryModel(config, tools)
     return ColabBridgeModel(config, tools)

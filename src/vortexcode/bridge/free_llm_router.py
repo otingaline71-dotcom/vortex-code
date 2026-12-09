@@ -36,8 +36,14 @@ VALID_STRATEGIES = ("priority", "latency_weighted", "least_used", "round_robin")
 _CONNECT_TIMEOUT = 5.0
 _STREAM_READ_TIMEOUT = 12.0
 _JSON_READ_TIMEOUT = 20.0
-_TOTAL_BUDGET_SECONDS = 75.0
+_TOTAL_BUDGET_SECONDS = 180.0
 _MAX_ATTEMPTS_PER_PROVIDER = 2
+# Hard wall-clock caps so one slow node cannot stream "reasoning" for minutes.
+_PER_CALL_STREAM_TIMEOUT = 75.0
+_FIRST_TOKEN_TIMEOUT = 30.0
+# Cap generation; the agent only needs a short reply + one command block.
+_MAX_TOKENS_CAP = 2048
+_SLOW_NODE_MS = 60_000.0
 
 _STATE_LOCK = threading.Lock()
 _HTTP_SESSION = requests.Session()
@@ -90,6 +96,45 @@ def mask_api_key(key: str) -> str:
     return f"{s[:4]}...{s[-4:]}"
 
 
+class LLMHTTPError(RuntimeError):
+    """Typed HTTP failure from a provider, carrying status, body and Retry-After."""
+
+    def __init__(self, status: int, body: str, retry_after: float | None = None) -> None:
+        self.status = int(status)
+        self.body = (body or "").strip()
+        self.retry_after = retry_after
+        super().__init__(f"HTTP {self.status}: {self.body[:240]}")
+
+
+def _parse_retry_after(headers: Any) -> float | None:
+    """Parse a Retry-After header (delta-seconds or HTTP-date) into seconds."""
+    if not headers:
+        return None
+    try:
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+    except Exception:
+        raw = None
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+
+        when = parsedate_to_datetime(text)
+        import datetime as _dt
+
+        now = _dt.datetime.now(when.tzinfo) if when.tzinfo else _dt.datetime.now()
+        return max(0.0, (when - now).total_seconds())
+    except Exception:
+        return None
+
+
 @dataclass(frozen=True)
 class FreeLLMNode:
     """Single model endpoint inside the multi-provider free LLM pool."""
@@ -113,9 +158,9 @@ class FreeLLMNode:
 DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
     # --- Tier 2: Optional Keyed Free-Tier Providers (promoted when API key is configured) ---
     FreeLLMNode(
-        id="groq:qwen3.8-27b",
+        id="groq:llama-3.3-70b",
         provider="Groq",
-        model="qwen/qwen3.8-27b",
+        model="llama-3.3-70b-versatile",
         url="https://api.groq.com/openai/v1/chat/completions",
         auth_mode="bearer_required",
         env_key="GROQ_API_KEY",
@@ -161,9 +206,9 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
         tier=2,
     ),
     FreeLLMNode(
-        id="openrouter:north-mini-code",
+        id="openrouter:nemotron-3.5-lightning-free",
         provider="OpenRouter",
-        model="cohere/north-mini-code:free",
+        model="nvidia/nemotron-3.5-lightning:free",
         url="https://openrouter.ai/api/v1/chat/completions",
         auth_mode="bearer_required",
         env_key="OPENROUTER_API_KEY",
@@ -185,9 +230,9 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
         tier=2,
     ),
     FreeLLMNode(
-        id="openrouter:free",
+        id="openrouter:gemma-4-26b-free",
         provider="OpenRouter",
-        model="openrouter/free",
+        model="google/gemma-4-26b-a4b-it:free",
         url="https://openrouter.ai/api/v1/chat/completions",
         auth_mode="bearer_required",
         env_key="OPENROUTER_API_KEY",
@@ -199,8 +244,8 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
     FreeLLMNode(
         id="github:gpt-4o-mini",
         provider="GitHub Models",
-        model="gpt-4o-mini",
-        url="https://models.inference.ai.azure.com/chat/completions",
+        model="openai/gpt-4o-mini",
+        url="https://models.github.ai/inference/chat/completions",
         auth_mode="bearer_required",
         env_key="GITHUB_TOKEN",
         priority=6,
@@ -258,9 +303,9 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
     ),
     # --- Tier 3: Zero-Auth Public LLM Pool (active immediately without any API key) ---
     FreeLLMNode(
-        id="kilo:cohere-north-mini-code",
+        id="kilo:flint-v1.1",
         provider="Kilo Code",
-        model="cohere/north-mini-code:free",
+        model="recursive/flint-v1.1:free",
         url="https://api.kilo.ai/api/gateway/chat/completions",
         auth_mode="bearer_optional",
         env_key="KILO_API_KEY",
@@ -295,9 +340,21 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
         tier=3,
     ),
     FreeLLMNode(
-        id="llm7:codestral",
+        id="llm7:mistral-nemo",
         provider="LLM7.io",
-        model="codestral-latest",
+        model="mistral-Nemo-Instruct-2407",
+        url="https://api.llm7.io/v1/chat/completions",
+        auth_mode="bearer_optional",
+        env_key="LLM7_API_KEY",
+        priority=13,
+        context_window=32768,
+        max_tokens=4096,
+        tier=3,
+    ),
+    FreeLLMNode(
+        id="llm7:gemma4-31b",
+        provider="LLM7.io",
+        model="gemma4:31b",
         url="https://api.llm7.io/v1/chat/completions",
         auth_mode="bearer_optional",
         env_key="LLM7_API_KEY",
@@ -366,18 +423,20 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
         priority=8,
         context_window=128000,
         max_tokens=4096,
+        cooldown_seconds=45,
         tier=3,
     ),
     FreeLLMNode(
-        id="pollinations:gpt-5.4-nano",
+        id="pollinations:openai",
         provider="Pollinations",
-        model="openai/gpt-5.4-nano",
-        url="https://gen.pollinations.ai/v1/chat/completions",
+        model="openai",
+        url="https://text.pollinations.ai/v1/chat/completions",
         auth_mode="none",
         env_key="POLLINATIONS_API_KEY",
         priority=9,
-        context_window=400000,
-        max_tokens=8192,
+        context_window=128000,
+        max_tokens=4096,
+        cooldown_seconds=45,
         tier=3,
     ),
     FreeLLMNode(
@@ -403,66 +462,6 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
         max_tokens=8192,
         supports_streaming=False,
         cooldown_seconds=35,
-        tier=3,
-    ),
-    FreeLLMNode(
-        id="pollinations:deepseek-v4-flash",
-        provider="Pollinations",
-        model="deepseek/deepseek-v4-flash",
-        url="https://gen.pollinations.ai/v1/chat/completions",
-        auth_mode="none",
-        env_key="POLLINATIONS_API_KEY",
-        priority=22,
-        context_window=128000,
-        max_tokens=8192,
-        tier=3,
-    ),
-    FreeLLMNode(
-        id="pollinations:gpt-5.6-luna",
-        provider="Pollinations",
-        model="openai/gpt-5.6-luna",
-        url="https://gen.pollinations.ai/v1/chat/completions",
-        auth_mode="none",
-        env_key="POLLINATIONS_API_KEY",
-        priority=23,
-        context_window=128000,
-        max_tokens=8192,
-        tier=3,
-    ),
-    FreeLLMNode(
-        id="pollinations:gpt-5.6-sol",
-        provider="Pollinations",
-        model="openai/gpt-5.6-sol",
-        url="https://gen.pollinations.ai/v1/chat/completions",
-        auth_mode="none",
-        env_key="POLLINATIONS_API_KEY",
-        priority=24,
-        context_window=128000,
-        max_tokens=8192,
-        tier=3,
-    ),
-    FreeLLMNode(
-        id="pollinations:llama-3.3-70b",
-        provider="Pollinations",
-        model="meta/llama-3.3-70b-instruct",
-        url="https://gen.pollinations.ai/v1/chat/completions",
-        auth_mode="none",
-        env_key="POLLINATIONS_API_KEY",
-        priority=25,
-        context_window=128000,
-        max_tokens=8192,
-        tier=3,
-    ),
-    FreeLLMNode(
-        id="pollinations:gpt-oss-20b",
-        provider="Pollinations",
-        model="openai/gpt-oss-20b",
-        url="https://gen.pollinations.ai/v1/chat/completions",
-        auth_mode="none",
-        env_key="POLLINATIONS_API_KEY",
-        priority=26,
-        context_window=128000,
-        max_tokens=4096,
         tier=3,
     ),
 )
@@ -581,6 +580,7 @@ class FreeLLMRouter:
         self._stats: dict[str, dict[str, Any]] = {}
         self._circuit: dict[str, dict[str, Any]] = {}
         self._preferred_model: str = "auto"
+        self._single_model_only: bool = False
         self._strategy: str = "priority"
         self._api_keys: dict[str, str] = {}
         self._api_key_pools: dict[str, list[str]] = {}
@@ -589,6 +589,8 @@ class FreeLLMRouter:
         self._last_active_node_id: str | None = None
         self._last_catalog_refresh: float = 0.0
         self._failover_log: list[dict[str, Any]] = []
+        self._last_check: dict[str, dict[str, Any]] = {}
+        self._checking: set[str] = set()
         self._load_state()
         self._load_cached_catalog()
 
@@ -597,6 +599,7 @@ class FreeLLMRouter:
             if self.state_file.exists():
                 raw = json.loads(self.state_file.read_text(encoding="utf-8"))
                 self._preferred_model = str(raw.get("preferred_model") or "auto").strip() or "auto"
+                self._single_model_only = bool(raw.get("single_model_only"))
                 strat = str(raw.get("strategy") or "priority").strip().lower()
                 self._strategy = strat if strat in VALID_STRATEGIES else "priority"
                 keys = raw.get("api_keys") or {}
@@ -619,6 +622,11 @@ class FreeLLMRouter:
                         if cleaned:
                             self._api_key_pools[ek] = list(dict.fromkeys(cleaned))
                             self._api_keys.setdefault(ek, cleaned[0])
+                checks = raw.get("last_checks") or {}
+                if isinstance(checks, dict):
+                    for nid, rec in checks.items():
+                        if isinstance(rec, dict):
+                            self._last_check[str(nid)] = rec
         except Exception:
             pass
 
@@ -631,11 +639,25 @@ class FreeLLMRouter:
                 for k, lst in self._api_key_pools.items()
                 if lst
             }
+            last_checks = {
+                nid: {
+                    "ok": bool(rec.get("ok")),
+                    "status": str(rec.get("status") or ""),
+                    "code": int(rec.get("code") or 0),
+                    "error": str(rec.get("error") or "")[:200],
+                    "latency_ms": float(rec.get("latency_ms") or 0.0),
+                    "ts": float(rec.get("ts") or 0.0),
+                }
+                for nid, rec in list(self._last_check.items())[-80:]
+                if isinstance(rec, dict)
+            }
             payload = {
                 "preferred_model": self._preferred_model,
+                "single_model_only": self._single_model_only,
                 "strategy": self._strategy,
                 "api_keys": encoded_keys,
                 "api_key_pools": encoded_pools,
+                "last_checks": last_checks,
                 "catalog_sources": [
                     "https://github.com/mnfst/awesome-free-llm-apis",
                     "https://github.com/public-apis/public-apis",
@@ -826,6 +848,32 @@ class FreeLLMRouter:
         with _STATE_LOCK:
             return self._preferred_model
 
+    def set_single_model(self, spec: str | None) -> str:
+        """Lock the router to exactly ONE model (no failover) or re-enable auto."""
+        clean = (spec or "").strip()
+        if not clean or clean.lower() in ("auto", "multi", "unlock", "off", "авто"):
+            with _STATE_LOCK:
+                self._single_model_only = False
+                self._save_state()
+            return "Режим: несколько узлов (авто-failover) включён."
+        node = self.resolve_node(clean)
+        if node is None:
+            raise ValueError(f"Модель `{spec}` не найдена. Список: /models")
+        with _STATE_LOCK:
+            self._preferred_model = node.id
+            self._single_model_only = True
+            self._cooldowns.pop(node.id, None)
+            self._circuit.pop(node.id, None)
+            self._save_state()
+        return (
+            f"Зафиксирована ОДНА модель: `{node.id}` ({node.provider} • `{node.model}`). "
+            "Failover отключён — используется только она."
+        )
+
+    def is_single_model(self) -> bool:
+        with _STATE_LOCK:
+            return self._single_model_only
+
     def clear_cooldowns(self) -> None:
         with _STATE_LOCK:
             self._cooldowns.clear()
@@ -942,6 +990,8 @@ class FreeLLMRouter:
             cooldowns = dict(self._cooldowns)
             stats = {k: dict(v) for k, v in self._stats.items()}
             circuits = {k: dict(v) for k, v in self._circuit.items()}
+            last_checks = {k: dict(v) for k, v in self._last_check.items()}
+            checking = set(self._checking)
         for idx, node in enumerate(self.catalog, start=1):
             keys = self._get_api_keys(node.env_key) if node.env_key else []
             has_key = bool(keys)
@@ -970,16 +1020,38 @@ class FreeLLMRouter:
             avg_lat = float(st.get("avg_latency_ms") or 0.0)
             health = 0 if status == "needs_key" else self._compute_health_score(ok_cnt, fail_cnt, c_state, avg_lat)
 
+            lc = last_checks.get(node.id) or {}
+            probe_status = str(lc.get("status") or "")
+            probe_ok = lc.get("ok")
+            is_checking = node.id in checking
+            # Resolve a single human-facing status (requirement: 🟢/🟡/🔴/⚪/🔵).
+            if is_checking:
+                unified = "checking"
+            elif node.auth_mode == "bearer_required" and not has_key:
+                unified = "needs_key"
+            elif probe_status == "rate_limited" or (status == "cooldown"):
+                unified = "rate_limited"
+            elif probe_status == "auth_error":
+                unified = "auth_error"
+            elif probe_status in ("error", "network_error"):
+                unified = "error"
+            elif probe_ok is True or status == "half_open":
+                unified = "active"
+            else:
+                unified = status
+
             rows.append(
                 {
                     "num": idx,
                     "id": node.id,
                     "provider": node.provider,
                     "model": node.model,
+                    "url": node.url,
                     "context_window": node.context_window,
                     "auth_mode": node.auth_mode,
                     "env_key": node.env_key,
                     "status": status,
+                    "unified_status": unified,
                     "detail": detail,
                     "selected": (node.id == pref),
                     "ok": ok_cnt,
@@ -990,10 +1062,153 @@ class FreeLLMRouter:
                     "avg_latency_ms": avg_lat,
                     "last_error": str(c_info.get("last_error") or ""),
                     "keys_count": len(keys),
+                    "has_key": has_key,
                     "source": node.source,
+                    "last_checked": float(lc.get("ts") or 0.0),
+                    "probe_status": probe_status,
+                    "probe_error": str(lc.get("error") or ""),
+                    "probe_latency_ms": float(lc.get("latency_ms") or 0.0),
                 }
             )
         return rows
+
+    def probe_node(self, node: FreeLLMNode, timeout: float = 8.0) -> dict[str, Any]:
+        """Live-check a single node with a tiny non-streaming request."""
+        if node.auth_mode == "bearer_required" and not self._get_api_key(node.env_key):
+            rec = {
+                "ok": False,
+                "status": "needs_key",
+                "code": 0,
+                "error": f"Нет ключа {node.env_key}",
+                "latency_ms": 0.0,
+                "ts": time.time(),
+            }
+            with _STATE_LOCK:
+                self._last_check[node.id] = rec
+            return rec
+
+        headers = self._build_headers(node)
+        payload = {
+            "model": node.model,
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 8,
+            "stream": False,
+        }
+        t0 = time.perf_counter()
+        rec: dict[str, Any]
+        try:
+            resp = _HTTP_SESSION.post(
+                node.url,
+                headers=headers,
+                json=payload,
+                timeout=(min(5.0, timeout), timeout),
+            )
+            lat = (time.perf_counter() - t0) * 1000.0
+            code = int(resp.status_code)
+            body = ""
+            try:
+                body = resp.text[:200]
+            except Exception:
+                body = ""
+            if code == 200:
+                ok = True
+                err = ""
+                try:
+                    data = resp.json()
+                    if isinstance(data, dict) and data.get("error") and not data.get("choices"):
+                        ok = False
+                        err = str(data.get("error"))[:180]
+                except Exception:
+                    pass
+                rec = {
+                    "ok": ok,
+                    "status": "ok" if ok else "error",
+                    "code": code,
+                    "error": err,
+                    "latency_ms": round(lat, 1),
+                    "ts": time.time(),
+                }
+            else:
+                status = (
+                    "rate_limited"
+                    if code in (402, 429)
+                    else "auth_error"
+                    if code in (401, 403)
+                    else "error"
+                )
+                rec = {
+                    "ok": False,
+                    "status": status,
+                    "code": code,
+                    "error": f"HTTP {code}: {body}"[:180],
+                    "latency_ms": round(lat, 1),
+                    "ts": time.time(),
+                }
+            try:
+                resp.close()
+            except Exception:
+                pass
+        except Exception as exc:
+            lat = (time.perf_counter() - t0) * 1000.0
+            rec = {
+                "ok": False,
+                "status": "network_error",
+                "code": 0,
+                "error": f"{type(exc).__name__}: {str(exc)[:150]}",
+                "latency_ms": round(lat, 1),
+                "ts": time.time(),
+            }
+        with _STATE_LOCK:
+            self._last_check[node.id] = rec
+        if rec["ok"]:
+            self._mark_success(node.id, latency_ms=float(rec["latency_ms"]))
+        return rec
+
+    def check_all(
+        self, timeout: float = 8.0, only: str | None = None, max_workers: int = 6
+    ) -> list[dict[str, Any]]:
+        """Live-probe nodes concurrently (dedup by url+model) and record results."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        nodes = [n for n in self.catalog if (only is None or n.id == only)]
+        if only and not nodes:
+            return []
+        with _STATE_LOCK:
+            self._checking.update(n.id for n in nodes)
+        results: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def _probe(node: FreeLLMNode) -> tuple[str, dict[str, Any]]:
+            return node.id, self.probe_node(node, timeout=timeout)
+
+        jobs: list[FreeLLMNode] = []
+        for node in nodes:
+            key = (node.url, node.model)
+            if key in seen:
+                results.append({"id": node.id, "skipped": True})
+                continue
+            seen.add(key)
+            jobs.append(node)
+        try:
+            with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+                futures = {pool.submit(_probe, n): n for n in jobs}
+                for fut in as_completed(futures):
+                    try:
+                        nid, rec = fut.result()
+                        results.append({"id": nid, **rec})
+                    except Exception:
+                        pass
+        finally:
+            with _STATE_LOCK:
+                self._checking.difference_update(n.id for n in nodes)
+            self._save_state()
+        return results
+
+    def check_model(self, spec: str, timeout: float = 8.0) -> dict[str, Any] | None:
+        node = self.resolve_node(spec)
+        if node is None:
+            return None
+        return {"id": node.id, **self.probe_node(node, timeout=timeout)}
 
     def get_diagnostics(self) -> dict[str, Any]:
         with _STATE_LOCK:
@@ -1121,6 +1336,9 @@ class FreeLLMRouter:
             if spec and spec.lower() not in ("auto", "huihui-qwen:latest", "huihui-coder:latest")
             else None
         )
+        # Single-model mode: use ONLY the pinned model, no failover to others.
+        if self.is_single_model() and pref_node is not None:
+            return [pref_node]
 
         ready_nodes: list[FreeLLMNode] = []
         cooldown_nodes: list[FreeLLMNode] = []
@@ -1158,7 +1376,13 @@ class FreeLLMRouter:
             with _STATE_LOCK:
                 self._rr_cursor += 1
         else:
-            ready_nodes.sort(key=lambda n: (n.tier, n.priority))
+            def _slow(n: FreeLLMNode) -> int:
+                st = stats_snap.get(n.id, {})
+                lat = float(st.get("avg_latency_ms") or 0.0)
+                return 1 if lat > _SLOW_NODE_MS else 0
+
+            # priority order, but demote nodes measured as very slow (e.g. 200s+).
+            ready_nodes.sort(key=lambda n: (n.tier, _slow(n), n.priority))
 
         # Sticky last successful node: next messages start on a node that just worked.
         if pref_node is None and self._last_active_node_id:
@@ -1169,8 +1393,12 @@ class FreeLLMRouter:
 
         # Put cooldown nodes at the very end as last-resort fallback if everything else is exhausted
         ordered = ready_nodes + cooldown_nodes
+        # Honor the preferred model only if it is currently usable; a rate-limited
+        # preferred node stays at the back instead of wasting the first attempt.
         if pref_node is not None and pref_node in ordered:
-            ordered = [pref_node] + [n for n in ordered if n.id != pref_node.id]
+            pref_ok, _ = self._is_available(pref_node)
+            if pref_ok:
+                ordered = [pref_node] + [n for n in ordered if n.id != pref_node.id]
         return ordered
 
     def _build_headers(self, node: FreeLLMNode) -> dict[str, str]:
@@ -1179,12 +1407,8 @@ class FreeLLMRouter:
             "User-Agent": "VortexCode/1.1 (Linux; FreeLLMRouter)",
         }
         api_key = self._get_api_key(node.env_key) if node.env_key else ""
-        if node.auth_mode == "none":
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-        elif node.auth_mode == "bearer_optional":
-            headers["Authorization"] = f"Bearer {api_key or 'anonymous'}"
-        elif node.auth_mode == "bearer_required" and api_key:
+        # Only send a real key. Never fabricate an "anonymous" token — omit the header instead.
+        if api_key and node.auth_mode in ("none", "bearer_optional", "bearer_required"):
             headers["Authorization"] = f"Bearer {api_key}"
         if node.provider == "OpenRouter":
             headers["HTTP-Referer"] = "https://github.com/vortexcode/harness"
@@ -1239,6 +1463,7 @@ class FreeLLMRouter:
         stop_event: threading.Event | None = None,
         on_token: Callable[[str], None] | None = None,
         on_thinking: Callable[[str], None] | None = None,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
         headers = self._build_headers(node)
         use_stream = bool(stream and node.supports_streaming)
@@ -1267,7 +1492,11 @@ class FreeLLMRouter:
                     err_body = resp.text[:260]
                 except Exception:
                     pass
-                raise RuntimeError(f"HTTP {resp.status_code}: {err_body}")
+                raise LLMHTTPError(
+                    resp.status_code,
+                    err_body,
+                    retry_after=_parse_retry_after(getattr(resp, "headers", None)),
+                )
 
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if not use_stream or "text/event-stream" not in ctype:
@@ -1309,6 +1538,18 @@ class FreeLLMRouter:
                     }
 
                 data = json.loads(raw_text)
+                if isinstance(data, dict) and data.get("error") and not data.get("choices"):
+                    err = data.get("error")
+                    msg = err.get("message") if isinstance(err, dict) else str(err)
+                    code = err.get("code") if isinstance(err, dict) else None
+                    status = 400
+                    try:
+                        maybe = int(code)
+                        if 100 <= maybe <= 599:
+                            status = maybe
+                    except (TypeError, ValueError):
+                        pass
+                    raise LLMHTTPError(status, str(msg or data)[:240])
                 content, reasoning, p_toks, c_toks = self._extract_from_json_payload(data)
                 if reasoning and on_thinking:
                     on_thinking(reasoning)
@@ -1329,9 +1570,19 @@ class FreeLLMRouter:
             prompt_toks = 0
             comp_toks = 0
             done_reason = "stop"
+            t_stream_start = time.monotonic()
             for raw_line in resp.iter_lines(decode_unicode=False):
                 if stop_event is not None and stop_event.is_set():
                     break
+                now_s = time.monotonic()
+                if deadline is not None and now_s > deadline:
+                    raise LLMHTTPError(504, "stream deadline exceeded (slow provider)")
+                if (
+                    not collected_c
+                    and not collected_r
+                    and (now_s - t_stream_start) > _FIRST_TOKEN_TIMEOUT
+                ):
+                    raise LLMHTTPError(504, "first token timeout (slow provider)")
                 if not raw_line:
                     continue
                 line = (
@@ -1394,19 +1645,49 @@ class FreeLLMRouter:
                 pass
 
     @staticmethod
+    def _error_status(exc: Exception) -> int:
+        if isinstance(exc, LLMHTTPError):
+            return exc.status
+        m_code = re.search(r"HTTP (\d{3}):", str(exc))
+        return int(m_code.group(1)) if m_code else 0
+
+    @staticmethod
+    def _error_scope(exc: Exception) -> str:
+        """Return where the failure applies: 'model', 'key' or 'provider'."""
+        code = FreeLLMRouter._error_status(exc)
+        if code in (400, 404, 422):
+            return "model"
+        if code in (401, 403):
+            return "key"
+        return "provider"
+
+    @staticmethod
     def _classify_error_cooldown(exc: Exception) -> tuple[int, str]:
         msg = str(exc)
-        m_code = re.search(r"HTTP (\d{3}):", msg)
-        code = int(m_code.group(1)) if m_code else 0
-        if code == 429 or "rate limit" in msg.lower() or "quota" in msg.lower() or "too many requests" in msg.lower():
-            return 75, "HTTP 429 Лимит"
-        if code in (401, 402, 403):
-            return 600, f"HTTP {code} Доступ/Квота"
+        low = msg.lower()
+        code = FreeLLMRouter._error_status(exc)
+        retry_after = exc.retry_after if isinstance(exc, LLMHTTPError) else None
+        if code == 429 or "rate limit" in low or "too many requests" in low:
+            secs = int(min(3600, max(15, retry_after or 75)))
+            return secs, "HTTP 429 Лимит запросов"
+        if code == 402 or "quota" in low or "free limit" in low or "insufficient" in low:
+            secs = int(min(3600, max(20, retry_after or 90)))
+            return secs, "HTTP 402 Квота/Лимит"
+        if code in (401, 403):
+            return 900, f"HTTP {code} Ключ/Доступ отклонён"
         if code == 404:
-            return 600, "HTTP 404 Модель не найдена"
-        if code >= 500 or "timeout" in msg.lower() or "timed out" in msg.lower():
-            return 45, f"HTTP {code}" if code else "Таймаут/Сеть"
-        return 45, msg[:60]
+            return 900, "HTTP 404 Модель не найдена"
+        if code == 413:
+            return 30, "HTTP 413 Слишком большой запрос (сократите контекст)"
+        if code in (400, 422):
+            return 180, f"HTTP {code} Некорректный запрос/модель"
+        if code >= 500:
+            return 45, f"HTTP {code} Сбой провайдера"
+        if "timeout" in low or "timed out" in low or "connection" in low or "ssl" in low or "resolve" in low:
+            return 45, "Таймаут/Сеть"
+        if "empty content" in low:
+            return 30, "Пустой ответ модели"
+        return 45, msg[:70]
 
     def chat_completion(
         self,
@@ -1420,17 +1701,20 @@ class FreeLLMRouter:
         on_token: Callable[[str], None] | None = None,
         on_thinking: Callable[[str], None] | None = None,
         on_status: Callable[[str], None] | None = None,
+        _budget: float | None = None,
     ) -> dict[str, Any]:
         """
         Execute an OpenAI-compatible chat completion across the free LLM pool,
         rotating multi-key pools first and failing over seamlessly to the next healthy node on 429/5xx/errors.
         """
+        max_tokens = min(int(max_tokens or 4096), _MAX_TOKENS_CAP)
         candidates = self._build_candidate_order(preferred_model=preferred_model)
         if not candidates:
             raise RuntimeError("Нет доступных бесплатных LLM-узлов в каталоге.")
 
         errors: list[str] = []
-        deadline = time.monotonic() + _TOTAL_BUDGET_SECONDS
+        retry_after_max = 0.0
+        deadline = time.monotonic() + (_budget if _budget is not None else _TOTAL_BUDGET_SECONDS)
         failed_providers: set[str] = set()
         provider_attempts: dict[str, int] = {}
         for idx, node in enumerate(candidates):
@@ -1451,6 +1735,7 @@ class FreeLLMRouter:
 
             for k_try in range(key_attempts):
                 t0 = time.perf_counter()
+                call_deadline = min(time.monotonic() + _PER_CALL_STREAM_TIMEOUT, deadline)
                 try:
                     res = self._call_single_node(
                         node,
@@ -1461,6 +1746,7 @@ class FreeLLMRouter:
                         stop_event=stop_event,
                         on_token=on_token,
                         on_thinking=on_thinking,
+                        deadline=call_deadline,
                     )
                     lat_ms = (time.perf_counter() - t0) * 1000.0
                     self._mark_success(node.id, latency_ms=lat_ms)
@@ -1489,9 +1775,12 @@ class FreeLLMRouter:
             cd_sec, cd_reason = self._classify_error_cooldown(last_exc)
             self._mark_cooldown(node.id, cd_sec, cd_reason)
             errors.append(f"{node.id}: {cd_reason}")
-            # A network/timeout/rate-limit failure is provider-wide: skip its sibling models
-            # so one dead provider (e.g. several Kilo Code nodes) cannot stall the request.
-            if "HTTP 404" not in cd_reason and "Модель не найдена" not in cd_reason:
+            if "429" in cd_reason or "402" in cd_reason:
+                retry_after_max = max(retry_after_max, float(cd_sec))
+            # Model-scoped failures (400/404 on a specific model id) must not block sibling
+            # models of the same provider; auth/network/quota/rate-limit are provider-wide.
+            scope = self._error_scope(last_exc)
+            if scope != "model":
                 failed_providers.add(node.provider)
 
             nxt = next((n for n in candidates[idx + 1 :] if n.provider not in failed_providers), None)
@@ -1505,11 +1794,62 @@ class FreeLLMRouter:
                     on_status(notice)
             continue
 
-        detail = " | ".join(errors[:6]) if errors else "нет ответа"
+        # Summarise distinct root causes instead of a generic "перегрузка" message.
+        uniq: list[str] = []
+        for item in errors:
+            reason = item.split(": ", 1)[-1]
+            if reason not in uniq:
+                uniq.append(reason)
+        # If the whole pool is rate-limited / timing out, wait for the Retry-After
+        # window (bounded, Esc-cancellable) and retry the pool exactly once.
+        rate_like = any(("429" in r or "402" in r or "413" in r or "Таймаут" in r or "Сеть" in r) for r in uniq)
+        remaining = deadline - time.monotonic()
+        if (
+            _budget is None
+            and rate_like
+            and remaining > 15
+            and not (stop_event is not None and stop_event.is_set())
+        ):
+            wait_s = min(45.0, max(8.0, retry_after_max), max(1.0, remaining - 5))
+            if on_status:
+                on_status(f"⏳ Лимиты на free-узлах — пауза {int(wait_s)}с и повтор пула…")
+            slept = 0.0
+            while slept < wait_s:
+                if stop_event is not None and stop_event.is_set():
+                    raise KeyboardInterrupt()
+                time.sleep(min(1.0, wait_s - slept))
+                slept += 1.0
+            self.clear_cooldowns()
+            return self.chat_completion(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                preferred_model=preferred_model,
+                stream=stream,
+                stop_event=stop_event,
+                on_token=on_token,
+                on_thinking=on_thinking,
+                on_status=on_status,
+                _budget=max(10.0, remaining - wait_s),
+            )
+
+        detail = " | ".join(uniq[:6]) if uniq else "нет ответа"
+        needs_key = any(
+            n.auth_mode == "bearer_required" and not self._get_api_key(n.env_key)
+            for n in self.catalog
+        )
+        net_like = any(
+            ("Сеть" in r or "Таймаут" in r or "Сбой провайдера" in r) for r in uniq
+        )
+        hints: list[str] = []
+        if needs_key:
+            hints.append("добавьте бесплатный ключ: /apikey groq <ключ> (или gemini / openrouter / cerebras)")
+        if net_like:
+            hints.append("проверьте интернет/DNS или отключите VPN/прокси")
+        hints.append("перепроверьте пул: /models check; подключить Colab: /colab <url>")
         raise RuntimeError(
-            "Все бесплатные LLM API недоступны или исчерпаны (" + detail + "). "
-            "Добавьте бесплатный ключ: /apikey groq <ключ> (или gemini / openrouter), "
-            "либо подключите Colab: /colab <url>."
+            "Все бесплатные LLM API сейчас недоступны. Причины: " + detail + ". "
+            "Что сделать: " + "; ".join(hints) + "."
         )
 
 

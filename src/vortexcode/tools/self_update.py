@@ -214,6 +214,22 @@ def run_self_update(
         else:
             report.add("pip install -e .", "fail", err or out or "pip install завершился с ошибкой")
 
+    # Validate the launcher entrypoints (main.py / VortexCode.py) after update,
+    # so a broken pull cannot leave the app unstartable.
+    launchers = [p for p in (repo / "main.py", repo / "VortexCode.py") if p.is_file()]
+    if launchers:
+        bad: list[str] = []
+        for lp in launchers:
+            code, _out, _err = _run(
+                [sys.executable, "-m", "py_compile", str(lp)], repo, timeout=30
+            )
+            if code != 0:
+                bad.append(lp.name)
+        if bad:
+            report.add("launcher check", "fail", "синтаксис сломан: " + ", ".join(bad))
+        else:
+            report.add("launcher check", "ok", "main.py компилируется")
+
     if env is not None:
         status, detail = reload_plugins(env)
         report.add("plugins reload", status, detail)

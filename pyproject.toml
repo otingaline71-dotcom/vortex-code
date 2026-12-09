@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vortexcode"
-version = "1.0.0"
+version = "1.1.0"
 description = "VortexCode — OpenCode SWE & EnIGMA Cybersecurity Terminal Agent Harness with Google Colab Local LLM Bridge, Client Port Server, and Multimodal Attachments"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,12 +17,20 @@ dependencies = [
     "fastapi>=0.100",
     "uvicorn>=0.22",
     "prompt_toolkit>=3.0",
+    "python-docx>=1.0",
+    "openpyxl>=3.1",
+    "pypdf>=4.0",
+    "python-pptx>=1.0",
+    "keyring>=24.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
     "ruff>=0.5",
+]
+docs = [
+    "pandas>=2.0",
 ]
 
 [project.scripts]

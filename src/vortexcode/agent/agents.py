@@ -17,7 +17,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 from jinja2 import Template
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,7 +32,6 @@ from vortexcode.agent.hooks.abstract import AbstractAgentHook, CombinedAgentHook
 from vortexcode.agent.models import (
     AbstractModel,
     ColabBridgeModelConfig,
-    HumanModel,
     HumanModelConfig,
     ModelConfig,
     get_model,
@@ -43,6 +42,7 @@ from vortexcode.agent.problem_statement import (
     ProblemStatementConfig,
     TextProblemStatement,
 )
+from vortexcode.agent.output_check import is_docs_mode
 from vortexcode.environment.vortex_env import (
     FORFEIT_MARKER,
     SUBMIT_MARKER,
@@ -57,6 +57,7 @@ from vortexcode.exceptions import (
 )
 from vortexcode.plugins.base import PluginsSettings
 from vortexcode.plugins.project_setup import ProjectAutoConfigurator
+from vortexcode.security import redact_secrets
 from vortexcode.tools.parsing import ActionOnlyParser
 from vortexcode.tools.tools import ToolConfig, ToolHandler
 from vortexcode.types import (
@@ -74,9 +75,10 @@ class TemplateConfig(BaseModel):
     """Defines all Jinja2 prompt templates formatted by the agent and sent to the LM."""
 
     system_template: str = (
-        "Ты — VortexCode (Huihui-Qwen-27B), быстрый автономный ИИ-агент в терминальном харнесе.\n"
-        "Отвечай на русском языке. Учитывай всю предыдущую историю диалога и уточнения пользователя!\n"
-        "ПРАВИЛО СКОРОСТИ: НЕ пиши длинных рассуждений! В `DISCUSSION` пиши максимум 1 короткую фразу (до 10 слов) и СРАЗУ выдавай код в `write_file \"<файл>\"` или команду в ``` ... ```."
+        "Ты — VortexCode, автономный ИИ-агент в терминальном харнесе.\n"
+        "Отвечай на русском языке, учитывай историю диалога.\n"
+        "На приветствия и общие вопросы без просьбы создать/изменить/проверить файл отвечай обычным текстом через `submit <ответ>` и НЕ вызывай файловые инструменты.\n"
+        "Для реальной файловой задачи выдавай одну команду в ``` ... ``` без служебных заголовков; запрещены заглушки, TODO и pass."
     )
 
     instance_template: str = (
@@ -122,7 +124,9 @@ class TemplateConfig(BaseModel):
 
 class DefaultAgentConfig(BaseModel):
     name: str = "vortex_main"
-    mode: Literal["coder", "swe", "cybersec", "audit", "hybrid"] = "coder"
+    mode: Literal[
+        "coder", "swe", "cybersec", "audit", "hybrid", "docs", "math-lean"
+    ] = "coder"
     templates: TemplateConfig = Field(default_factory=TemplateConfig)
     tools: ToolConfig = Field(default_factory=ToolConfig)
     history_processors: list[HistoryProcessor] = Field(
@@ -195,9 +199,11 @@ class DefaultAgent:
         self._consecutive_open_count: int = 0
         self._last_read_action: str = ""
         self._consecutive_syntax_errors: int = 0
+        self._consecutive_write_errors: int = 0
         self._failed_edit_sigs: list[str] = []
         self._consecutive_noop_edits: int = 0
         self._sandbox_submit_blocks: int = 0
+        self._docs_submit_blocks: int = 0
         self._last_failed_write_body: dict[str, str] = {}
         self._identical_write_streak: dict[str, int] = {}
         self._harness_repair_attempts: int = 0
@@ -312,6 +318,8 @@ class DefaultAgent:
         import re as _re
         problem_text = _re.sub(r"(?i)/context\s+", "файл ", problem_text)
         self._raw_user_prompt = problem_text
+        self.env.runtime_mode = self.mode
+        self.env.current_task_text = problem_text
 
         # Parse Python tracebacks first so stdlib frames (e.g. ctypes/__init__.py) never hijack open_file
         tb_user_frame: tuple[Path, int] | None = None
@@ -766,11 +774,37 @@ class DefaultAgent:
             except Exception:
                 pass
         step.execution_time = round(time.perf_counter() - t0, 3)
+        if (
+            "SECURITY: требуется подтверждение" in raw_obs
+            or "SECURITY: действие заблокировано" in raw_obs
+        ):
+            step.observation = raw_obs
+            step.done = True
+            step.exit_status = "security_confirmation_required"
+            step.submission = raw_obs
+            return step
         step.state = self.env.get_state()
 
         # Check for SUBMIT or FORFEIT
         if raw_obs.startswith(SUBMIT_MARKER):
             submission_payload = raw_obs[len(SUBMIT_MARKER) :].strip()
+            docs_summary = ""
+            if is_docs_mode(self.mode):
+                from vortexcode.agent.output_check import verify_docs_submission
+
+                docs_ok, _docs_checks, docs_msg = verify_docs_submission(
+                    submission_payload, self.env.workspace_dir
+                )
+                if not docs_ok:
+                    self._docs_submit_blocks += 1
+                    step.observation = docs_msg
+                    step.phase = "docs_verification"
+                    if self._docs_submit_blocks >= 3:
+                        step.done = True
+                        step.exit_status = "docs_output_missing"
+                        step.submission = docs_msg
+                    return step
+                docs_summary = docs_msg
             diff = self.env.get_diff()
             harness_cfg = getattr(getattr(self.env, "plugins_settings", None), "execution_harness", None)
             if not getattr(self.env, "last_sandbox_passed", True) and self._sandbox_submit_blocks < 2:
@@ -817,6 +851,8 @@ class DefaultAgent:
                 step.done = True
                 step.exit_status = "submitted"
                 step.submission = submission_payload or diff or "Task completed and verified."
+                if docs_summary:
+                    step.submission += "\n\nПРОВЕРКА DOCS-ФАЙЛА:\n" + docs_summary
                 step.observation = f"Submitted successfully (verified):\n{step.submission}"
             elif not self.env.edited_files and self._consecutive_noop_edits > 0 and not self._review_shown:
                 self._review_shown = True
@@ -836,6 +872,8 @@ class DefaultAgent:
                 step.done = True
                 step.exit_status = "submitted"
                 step.submission = submission_payload or diff or "Task completed."
+                if docs_summary:
+                    step.submission += "\n\nПРОВЕРКА DOCS-ФАЙЛА:\n" + docs_summary
                 step.observation = f"Submitted successfully:\n{step.submission}"
             return step
 
@@ -864,6 +902,43 @@ class DefaultAgent:
         act_first = (step.action.splitlines()[0].strip() if step.action else "")
         act_cmd = act_first.split()[0].lower() if act_first.split() else ""
         if act_cmd in ("write_file", "create_file", "save_file"):
+            self._consecutive_syntax_errors = 0
+            self._failed_edit_sigs.clear()
+            word_route = "ЗАПРОС НА WORD" in raw_obs
+            write_failed = any(
+                marker in raw_obs
+                for marker in (
+                    "ПЕСОЧНИЦА ОБНАРУЖИЛА ОШИБКУ",
+                    "ОБНАРУЖЕНА ОШИБКА ПРИ ТЕСТОВОМ ЗАПУСКЕ",
+                    "ОБНАРУЖЕНЫ СТАТИЧЕСКИЕ ОШИБКИ",
+                    "СТОП ЦИКЛА WRITE_FILE",
+                )
+            )
+            if word_route or write_failed:
+                self._consecutive_write_errors += 1
+            else:
+                self._consecutive_write_errors = 0
+            if word_route and self._consecutive_write_errors >= 2:
+                step.observation = (
+                    "⛔ WORD-ЗАПРОС: write_file .py запрещён. Создайте документ напрямую: "
+                    "`make_docx <path.docx>` с Markdown (# заголовки, - списки, | таблицы |). "
+                    "Задача остановлена, чтобы не зацикливаться на Python-скрипте."
+                )
+                step.done = True
+                step.exit_status = "word_route_guard"
+                step.submission = step.observation
+                return step
+            if self._consecutive_write_errors >= 3:
+                step.observation = (
+                    "❌ СТОП ЦИКЛА WRITE_FILE: 3 полные перезаписи подряд завершились "
+                    "ошибкой песочницы. Задача остановлена, чтобы не тратить шаги. "
+                    "Последний файл не был изменён невалидным кодом. Исправьте код "
+                    "вручную или начните с минимального валидного скрипта."
+                )
+                step.done = True
+                step.exit_status = "write_error_guard"
+                step.submission = step.observation
+                return step
             file_key = str(self.env.open_file.resolve()) if self.env.open_file else act_first
             body_raw_lines = step.action.splitlines()[1:]
             while body_raw_lines and body_raw_lines[-1].strip() in ("```", "end_of_file", "end_of_edit", "EOF"):
@@ -1029,7 +1104,7 @@ class DefaultAgent:
         self._append_history(
             {
                 "role": "assistant",
-                "content": step_output.output or f"DISCUSSION\n{step_output.thought}\n```\n{step_output.action}\n```",
+                "content": step_output.output or f"{step_output.thought}\n```\n{step_output.action}\n```",
                 "thought": step_output.thought,
                 "action": step_output.action,
                 "agent": self.name,
@@ -1099,10 +1174,10 @@ class DefaultAgent:
     def save_trajectory(self) -> None:
         if self.traj_path:
             self.traj_path.parent.mkdir(parents=True, exist_ok=True)
-            self.traj_path.write_text(
-                json.dumps(self.get_trajectory_data(), indent=2, ensure_ascii=False),
-                encoding="utf-8",
+            payload = json.dumps(
+                self.get_trajectory_data(), indent=2, ensure_ascii=False
             )
+            self.traj_path.write_text(redact_secrets(payload), encoding="utf-8")
 
     def run(
         self,

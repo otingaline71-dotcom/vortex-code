@@ -18,8 +18,9 @@ def build_parser() -> argparse.ArgumentParser:
         "command",
         nargs="?",
         default="shell",
-        help="Режим выполнения: shell (по умолчанию), server, run, verify, setup, doctor, plugins, "
-        "или любая команда плагина (см. `vortex plugins list`)",
+        help="Режим выполнения: shell (по умолчанию), server, run, verify, setup, doctor, "
+        "boot, sysinfo, fastfetch, solve, clean, reset, plugins, или любая команда плагина "
+        "(см. `vortex plugins list`)",
     )
     parser.add_argument("-p", "--prompt", type=str, default="", help="Task or problem statement for 'run' mode")
     parser.add_argument(
@@ -27,8 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         type=str,
         default="hybrid",
-        choices=["hybrid", "cybersec", "swe", "audit", "coder"],
-        help="Harness behavior profile (hybrid, cybersec, swe, audit, coder)",
+        choices=["hybrid", "cybersec", "swe", "audit", "coder", "docs", "math-lean"],
+        help="Harness behavior profile (hybrid, cybersec, swe, audit, coder, docs, math-lean)",
     )
     parser.add_argument("-w", "--workspace", type=Path, default=Path("."), help="Target workspace directory")
     parser.add_argument("--port", type=int, default=8765, help="Local Client Port for incoming requests & Colab bridge")
@@ -59,4 +60,31 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="Scan and preview without modifying files (for 'setup' mode)")
     parser.add_argument("--apply", action="store_true", help="Apply generated project configuration (for 'setup' mode)")
     parser.add_argument("--force", action="store_true", help="Overwrite existing project config/rules (for 'setup' mode)")
+    parser.add_argument(
+        "--lean",
+        action="store_true",
+        help="Print Lean 4 verification snippets for 'solve' mode (MATH-LEAN)",
+    )
+    parser.add_argument(
+        "--os",
+        type=str,
+        default=None,
+        help="Force an OS/logo for 'boot'/'sysinfo': linux, fedora, ubuntu, debian, "
+        "arch, mint, windows, macos",
+    )
+    parser.add_argument(
+        "--pick-os",
+        action="store_true",
+        help="Open the interactive OS/logo picker for 'boot'/'sysinfo'",
+    )
+    parser.add_argument(
+        "--auto-os",
+        action="store_true",
+        help="Skip the interactive OS picker and auto-detect the OS",
+    )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Fast boot: skip the long animation (alias of --quick)",
+    )
     return parser

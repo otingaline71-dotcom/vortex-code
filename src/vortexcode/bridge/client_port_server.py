@@ -39,6 +39,7 @@ from vortexcode.bridge.colab_connector import ColabBridgeManager
 from vortexcode.bridge.free_llm_router import get_free_router
 from vortexcode.bridge.proxy_gateway import UnifiedLLMProxy
 from vortexcode.environment.vortex_env import EnvironmentConfig, VortexEnv
+from vortexcode.model_center.api import create_model_center_router
 from vortexcode.plugins.project_setup import ProjectAutoConfigurator
 from vortexcode.plugins.web_reach import WebReachEngine
 
@@ -67,7 +68,9 @@ class ACICommandRequest(BaseModel):
 
 class AgentTaskRequest(BaseModel):
     prompt: str
-    mode: Literal["coder", "swe", "cybersec", "audit", "hybrid"] = "hybrid"
+    mode: Literal[
+        "coder", "swe", "cybersec", "audit", "hybrid", "docs", "math-lean"
+    ] = "hybrid"
     workspace_dir: str | None = None
     attachments: list[str] = Field(default_factory=list)
     inline_attachments: list[dict[str, str]] = Field(default_factory=list)
@@ -182,6 +185,15 @@ class VortexRuntimeState:
             cfg = DefaultAgentConfig.model_validate(raw.get("agent", raw))
         else:
             cfg = DefaultAgentConfig(mode=mode)  # type: ignore
+        from vortexcode.agent.mode_prompts import apply_mode_overrides
+
+        cfg = apply_mode_overrides(cfg, mode)
+        try:
+            from vortexcode.model_center.integration import apply_registry_override
+
+            cfg = apply_registry_override(cfg)
+        except Exception:
+            pass
         return cfg
 
 
@@ -701,6 +713,13 @@ def create_app(workspace_dir: Path | None = None, port: int = 8765) -> FastAPI:
             return HTMLResponse(html_path.read_text(encoding="utf-8"))
         return HTMLResponse("<h1>VortexCode Client Port Active</h1>")
 
+    @app.get("/model-center", response_class=HTMLResponse)
+    def model_center_ui() -> HTMLResponse:
+        html_path = PACKAGE_DIR / "inspector" / "model_center.html"
+        if html_path.exists():
+            return HTMLResponse(html_path.read_text(encoding="utf-8"))
+        return HTMLResponse("<h1>VortexCode AI Model Center</h1>")
+
     @app.get("/style.css")
     def style_css() -> FileResponse:
         return FileResponse(PACKAGE_DIR / "inspector" / "style.css", media_type="text/css")
@@ -708,6 +727,16 @@ def create_app(workspace_dir: Path | None = None, port: int = 8765) -> FastAPI:
     @app.get("/app.js")
     def app_js() -> FileResponse:
         return FileResponse(PACKAGE_DIR / "inspector" / "app.js", media_type="application/javascript")
+
+    @app.get("/model-center.css")
+    def model_center_css() -> FileResponse:
+        return FileResponse(PACKAGE_DIR / "inspector" / "model_center.css", media_type="text/css")
+
+    @app.get("/model-center.js")
+    def model_center_js() -> FileResponse:
+        return FileResponse(PACKAGE_DIR / "inspector" / "model_center.js", media_type="application/javascript")
+
+    app.include_router(create_model_center_router())
 
     return app
 

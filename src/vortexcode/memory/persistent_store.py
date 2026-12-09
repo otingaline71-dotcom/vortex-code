@@ -23,6 +23,7 @@ from typing import Any
 
 from vortexcode.agent.hooks.abstract import AbstractAgentHook
 from vortexcode.plugins.base import MemoryPluginConfig, VortexPlugin
+from vortexcode.security.redaction import redact_secrets
 from vortexcode.types import AgentInfo, StepOutput, Trajectory
 
 _PRIVATE_TAG_RE = re.compile(r"<private>[\s\S]*?</private>", re.IGNORECASE)
@@ -39,14 +40,7 @@ def redact_sensitive(text: str, enabled: bool = True) -> str:
     if not text or not enabled:
         return text or ""
     cleaned = _PRIVATE_TAG_RE.sub("[REDACTED_PRIVATE]", text)
-    for pat in _SECRET_PATTERNS:
-        if pat.groups == 3:
-            cleaned = pat.sub(r"\1[REDACTED_SECRET]\3", cleaned)
-        elif pat.groups == 1:
-            cleaned = pat.sub(r"\1[REDACTED_SECRET]", cleaned)
-        else:
-            cleaned = pat.sub("[REDACTED_SECRET]", cleaned)
-    return cleaned
+    return redact_secrets(cleaned)
 
 
 def _extract_python_ast_info(path: Path) -> tuple[list[str], list[str]]:

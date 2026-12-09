@@ -14,7 +14,7 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __app_name__ = "VortexCode"
 
 PACKAGE_DIR = Path(__file__).resolve().parent

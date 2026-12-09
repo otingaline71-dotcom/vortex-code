@@ -88,6 +88,48 @@ def cmd_doctor(workspace_dir: Path) -> int:
         env.close()
 
 
+def cmd_solve(argv: list[str], include_lean: bool = False) -> int:
+    """CLI: vortex solve <file.txt|-> — решить уравнения из текстового файла."""
+    from vortexcode.equations import (
+        EquationError,
+        format_report,
+        solve_file,
+        solve_text,
+    )
+
+    if argv and argv[0] in ("-h", "--help"):
+        print("Использование: vortex solve <файл.txt|->  [--lean]")
+        print("Формат: одно уравнение в строке, системы через ';', комментарии # или //.")
+        print("Пример:  x^2 - 5*x + 6 = 0")
+        print("         x + y = 3; x - y = 1")
+        return 0
+
+    source = argv[0] if argv else "equations.txt"
+    try:
+        if source == "-":
+            results = solve_text(sys.stdin.read(), include_lean=include_lean)
+        else:
+            path = Path(source).expanduser()
+            if not path.is_file():
+                print(f"[solve] файл не найден: {path}", file=sys.stderr)
+                print(
+                    "Создайте equations.txt с уравнениями (по одному в строке) "
+                    "или передайте путь: vortex solve <файл.txt>",
+                    file=sys.stderr,
+                )
+                return 2
+            results = solve_file(path, include_lean=include_lean)
+    except EquationError as exc:
+        print(f"[solve] ошибка: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"[solve] не удалось прочитать файл: {exc}", file=sys.stderr)
+        return 2
+
+    print(format_report(results, include_lean=include_lean))
+    return 0 if all(result.status != "error" for result in results) else 1
+
+
 def cmd_plugins(argv: list[str]) -> int:
     """CLI: vortex plugins list | reload | enable <имя> | disable <имя>."""
     mgr = get_root_plugin_manager()
@@ -194,4 +236,41 @@ def run_builtin_command(intent_cmd: str, extras: list[str], mgr) -> int:
         return 1
     if out:
         print(out)
+    return 0
+
+
+def cmd_clean(argv: list[str], full_reset: bool = False) -> int:
+    """Remove VortexCode caches, state, models/projects or the local venv."""
+    import sys
+
+    from vortexcode.tools.cleanup import clean_vortex
+
+    args = {a.lower() for a in argv}
+    include_all = full_reset or "--all" in args
+    include_models = "--models" in args or include_all
+    include_projects = "--projects" in args or include_all
+    include_venv = "--venv" in args
+    dry_run = "--yes" not in args
+    report = clean_vortex(
+        include_all=include_all,
+        include_models=include_models,
+        include_projects=include_projects,
+        include_venv=include_venv,
+        dry_run=dry_run,
+    )
+    mode = "DRY-RUN (добавьте --yes, чтобы удалить)" if dry_run else "УДАЛЕНО"
+    print(f"VortexCode clean: {mode}")
+    for item in report.items:
+        if not item.exists:
+            continue
+        mark = "🗑" if not dry_run else "•"
+        print(f"  {mark} {item.path}  ({item.bytes / 1024**2:.1f} МБ) — {item.reason}")
+    if report.errors:
+        for error in report.errors:
+            print(f"  ❌ {error}", file=sys.stderr)
+        return 1
+    if dry_run:
+        print(f"Будет удалено: {report.total_bytes / 1024**2:.1f} МБ. Повторите с --yes.")
+    else:
+        print(f"Освобождено: {report.total_bytes / 1024**2:.1f} МБ. Удалено элементов: {len(report.removed)}.")
     return 0

@@ -18,6 +18,8 @@ from .commands import (
     cmd_nlp,
     cmd_plugins,
     cmd_setup,
+    cmd_solve,
+    cmd_clean,
     cmd_update,
     cmd_verify,
     run_builtin_command,
@@ -35,6 +37,14 @@ _BUILTIN_COMMANDS = {
     "plugins",
     "update",
     "nlp",
+    "boot",
+    "sysinfo",
+    "fastfetch",
+    "solve",
+    "equations",
+    "clean",
+    "reset",
+    "wipe",
 }
 
 
@@ -110,5 +120,47 @@ def main() -> None:
         sys.exit(cmd_update(mgr, check_only=check_only))
     elif args.command == "nlp":
         sys.exit(cmd_nlp(extras))
+    elif args.command == "clean":
+        sys.exit(cmd_clean(extras))
+    elif args.command in ("reset", "wipe"):
+        if "--yes" not in {a.lower() for a in extras}:
+            print("VortexCode reset: это удалит состояние, модели и проекты.")
+            print("Добавьте --yes для реального удаления: vortex reset --yes")
+        sys.exit(cmd_clean(extras, full_reset=True))
+    elif args.command in ("boot", "sysinfo", "fastfetch"):
+        from vortexcode.launcher.boot import run_harness_boot, run_sysinfo
+
+        quick = getattr(args, "fast", False) or any(
+            str(extra).lower() in ("quick", "--quick", "--fast") for extra in extras
+        )
+        pick_os = (
+            True
+            if getattr(args, "pick_os", False)
+            else (False if getattr(args, "auto_os", False) else None)
+        )
+        if args.command == "sysinfo":
+            run_sysinfo(
+                port=args.port,
+                colab_url=args.colab_url,
+                mode=args.mode,
+                workspace=args.workspace,
+                os_override=getattr(args, "os", None),
+                pick_os=pick_os,
+            )
+        else:
+            run_harness_boot(
+                port=args.port,
+                colab_url=args.colab_url,
+                mode=args.mode,
+                workspace=args.workspace,
+                quick=True if quick else None,
+                force=not quick,
+                show_card=True,
+                os_override=getattr(args, "os", None),
+                pick_os=pick_os,
+            )
+        sys.exit(0)
+    elif args.command in ("solve", "equations"):
+        sys.exit(cmd_solve(extras, include_lean=args.lean))
     else:
         ServiceLauncher(LaunchOptions.from_args(args)).run_full_service()

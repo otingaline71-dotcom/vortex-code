@@ -25,6 +25,70 @@ from vortexcode.exceptions import FormatError, FunctionCallingFormatError
 from vortexcode.tools.commands import Command
 
 
+_LEAKED_CMD_HINTS = (
+    "write_file", "edit", "insert", "open", "read_document", "make_docx", "make_xlsx",
+    "make_pptx", "make_csv", "make_pdf", "office_convert", "pdf_", "web_download",
+    "web_check", "web_search", "web_read", "session_open", "session_send",
+    "session_read", "session_close", "submit", "mkdir", "cp", "mv", "rm", "cd",
+    "git", "curl", "wget", "unzip", "tar", "pip", "python", "ls", "cat", "unzip",
+)
+
+
+def _extract_leaked_toolcall(text: str) -> str | None:
+    """Recover a command from non-standard <tool_call>/<shell>/<arg_key> XML leaks.
+
+    Some models emit `{"name":"shell","arguments":{...}}` wrapped in XML tags
+    instead of a ``` block. We salvage a real command so the step executes
+    instead of being stored as a plain `submit` answer.
+    """
+    if not text or not re.search(r"<tool_call|<shell|<arg_key|<function_call|<invoke", text, re.IGNORECASE):
+        return None
+
+    # 1) JSON tool call inside <tool_call>...</tool_call>
+    m = re.search(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", text, re.DOTALL)
+    if m:
+        try:
+            obj = json.loads(m.group(1))
+            args = obj.get("arguments") if isinstance(obj, dict) else None
+            if isinstance(args, dict):
+                for key in ("command", "cmd", "shell", "action", "input", "path", "url"):
+                    if args.get(key):
+                        return str(args[key]).strip()
+            if isinstance(obj, dict) and obj.get("name"):
+                return str(obj["name"]).strip()
+        except Exception:
+            pass
+
+    # 2) <shell>...</shell> or <function=shell>...</function>
+    for tag in ("shell", "command", "cmd", "input", "invoke"):
+        m = re.search(rf"<{tag}>(.*?)</{tag}>", text, re.DOTALL | re.IGNORECASE)
+        if m:
+            val = re.sub(r"<[^>]+>", " ", m.group(1)).strip()
+            if val:
+                return val
+    # 3) <arg_key>cmd</arg_key> ... <arg_value>value</arg_value> pairs
+    keys = re.findall(r"<arg_key>(.*?)</arg_key>", text, re.DOTALL | re.IGNORECASE)
+    vals = re.findall(r"<arg_value>(.*?)</arg_value>", text, re.DOTALL | re.IGNORECASE)
+    for k, v in zip(keys, vals):
+        if k.strip().lower() in ("command", "cmd", "shell", "action", "path", "url") and v.strip():
+            return re.sub(r"<[^>]+>", " ", v).strip()
+
+    # 4) Last resort: strip tags and find the first command-like token.
+    stripped = re.sub(r"<[^>]+>", " ", text)
+    tokens = stripped.split()
+    for i, tok in enumerate(tokens):
+        low = tok.strip("\"'<>:,.").lower()
+        if low in _LEAKED_CMD_HINTS:
+            return " ".join(tokens[i:]).strip()
+    # 5) If a tag hаd a bare command after it (truncated XML), take trailing text.
+    tail = re.search(r"<arg_key>(.*)$", text, re.DOTALL | re.IGNORECASE)
+    if tail:
+        val = re.sub(r"<[^>]+>", " ", tail.group(1)).strip()
+        if val:
+            return val
+    return None
+
+
 class AbstractParseFunction(ABC):
     @abstractmethod
     def __call__(self, model_response: dict[str, Any], commands: list[Command], strict: bool = False) -> tuple[str, str]:
@@ -94,6 +158,12 @@ class ThoughtActionParser(AbstractParseFunction, BaseModel):
         pattern = re.compile(r"```(\w+)?\s*\n(.*?)```", re.DOTALL)
         matches = list(pattern.finditer(message_clean))
         if not matches:
+            # Recover a command from leaked <tool_call>/<shell>/<arg_key> XML instead of
+            # letting it fall through to a plain `submit` answer.
+            leaked_action = _extract_leaked_toolcall(message_clean)
+            if leaked_action:
+                leaked_thought = re.sub(r"<[^>]+>", " ", message_clean).strip()[:300]
+                return (leaked_thought, leaked_action)
             # Check single-line backtick block ```cmd```
             inline = re.search(r"```([^`\n]+)```", message_clean)
             if inline:

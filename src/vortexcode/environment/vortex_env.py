@@ -58,7 +58,48 @@ BINARY_OR_IMAGE_EXTENSIONS = {
     ".gguf", ".safetensors", ".pt", ".pth", ".onnx",
     ".mp3", ".mp4", ".wav", ".avi", ".mkv", ".mov",
     ".sqlite", ".db", ".pcap", ".pcapng",
+    ".docx", ".docm", ".doc", ".xlsx", ".xlsm", ".xls",
+    ".pptx", ".pptm", ".ppt", ".odt", ".ods", ".odp",
+    ".rtf",
 }
+
+
+_PLACEHOLDER_MARKERS = (
+    "готовый рабочий код",
+    "готовый код",
+    "your code here",
+    "твой код здесь",
+    "код здесь",
+    "insert code here",
+    "todo: implement",
+    "implement this",
+    "напишите код",
+    "напиши код здесь",
+    "rest of the code",
+    "остальной код",
+)
+
+
+def is_placeholder_file_content(content: str) -> bool:
+    """True when a write_file body is only a stub/placeholder rather than real code."""
+
+    text = (content or "").strip()
+    if not text:
+        return True
+    lines = text.splitlines()
+    if len(lines) <= 12:
+        low = text.lower()
+        if any(marker in low for marker in _PLACEHOLDER_MARKERS):
+            return True
+    meaningful: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "//", "/*", "*", "--")):
+            continue
+        if stripped in ("pass", "...", "end_of_file", "end_of_edit", "EOF", "```"):
+            continue
+        meaningful.append(stripped)
+    return not meaningful
 
 
 def get_default_desktop_dir() -> Path:
@@ -105,6 +146,60 @@ def is_binary_or_image_file(path: Path | str | None) -> bool:
     except Exception:
         pass
     return False
+
+
+def _coerce_cell(value: str) -> object:
+    """Convert cell text: '=A1+B1' stays a formula, numbers become int/float."""
+    if not isinstance(value, str) or not value.strip():
+        return value
+    stripped = value.strip()
+    if stripped.startswith("=") and len(stripped) > 1:
+        return stripped
+    try:
+        number = float(stripped.replace(",", ".").replace(" ", ""))
+        if number.is_integer() and abs(number) < 2**53:
+            return int(number)
+        return number
+    except ValueError:
+        return value
+
+
+def _try_add_chart(workbook: Any, worksheet: Any, spec: str) -> bool:
+    """Add a native Excel chart from the last table rows of the sheet.
+
+    Spec: `<bar|line|pie> [title]`. Anchors into columns right of the data.
+    """
+    try:
+        from openpyxl.chart import BarChart, LineChart, PieChart, Reference
+    except ImportError:
+        return False
+    parts = spec.split(None, 1)
+    kind = parts[0].lower() if parts else ""
+    title = parts[1].strip() if len(parts) > 1 else ""
+    max_row = worksheet.max_row
+    max_col = worksheet.max_column
+    if max_row < 2 or max_col < 2:
+        return False
+    chart = {"bar": BarChart, "line": LineChart, "pie": PieChart}.get(kind, BarChart)()
+    chart.title = title or "Chart"
+    data = Reference(worksheet, min_col=1, min_row=1, max_col=max_col, max_row=max_row)
+    cats = Reference(worksheet, min_col=1, min_row=2, max_row=max_row)
+    chart.add_data(data, titles_from_data=True)
+    chart.set_categories(cats)
+    if kind == "pie":
+        chart.data = Reference(worksheet, min_col=2, min_row=1, max_col=max_col, max_row=max_row)
+    anchor = f"{_col_letter(max_col + 2)}1"
+    worksheet.add_chart(chart, anchor)
+    return True
+
+
+def _col_letter(index: int) -> str:
+    """1 -> A, 27 -> AA ..."""
+    letters = ""
+    while index > 0:
+        index, remainder = divmod(index - 1, 26)
+        letters = chr(65 + remainder) + letters
+    return letters
 
 
 class EnvironmentConfig(BaseModel):
@@ -259,6 +354,14 @@ class VortexEnv:
         self.last_sandbox_passed: bool = True
         self.last_sandbox_report: str = ""
         self._started = False
+        self._edit_syntax_streak: dict[str, int] = {}
+        self._force_full_rewrite: set[str] = set()
+        self._write_syntax_streak: dict[str, int] = {}
+        self._missing_dep_streak: dict[tuple[str, str], int] = {}
+        self.runtime_mode: str = ""
+        self.current_task_text: str = ""
+        self.approved_actions: set[str] = set()
+        self.pending_confirmation: object | None = None
 
         self.plugins_settings = PluginsSettings.load_for_workspace(self.workspace_dir, self.config.plugins)
         self.tracer = HarnessTracer(
@@ -323,6 +426,10 @@ class VortexEnv:
 
     def _snapshot_before_edit(self, path: Path) -> None:
         key = str(path.resolve())
+        if path.exists() and path.is_file():
+            from vortexcode.security import backup_before_overwrite
+
+            backup_before_overwrite(path)
         if key not in self.original_file_snapshots:
             if path.exists():
                 try:
@@ -392,6 +499,31 @@ class VortexEnv:
         self.last_sandbox_passed = result.passed
         self.last_sandbox_report = result.summary_report
         return result
+
+    def _missing_dependency_note(self, target: Path, result: SandboxResult) -> str:
+        """Actionable note for ModuleNotFoundError with a repeat-edit guard."""
+        path_key = str(Path(target).resolve())
+        if not result.missing_module:
+            for key in [k for k in self._missing_dep_streak if k[0] == path_key]:
+                self._missing_dep_streak.pop(key, None)
+            return ""
+        key = (path_key, result.missing_module)
+        streak = self._missing_dep_streak.get(key, 0) + 1
+        self._missing_dep_streak[key] = streak
+        stop = ""
+        if streak >= 2:
+            stop = (
+                "\n\n⛔ СТОП ЦИКЛА ЗАВИСИМОСТЕЙ: повторные правки кода НЕ установят пакет. "
+                "Создай requirements.txt, выполни установку зависимости и только затем продолжай."
+            )
+        return (
+            f"\n\n📦 Не хватает зависимости `{result.missing_module}` "
+            f"(pip: `{result.missing_package}`).\n"
+            "Это не ошибка синтаксиса: не переписывай import вслепую.\n"
+            f"1) Добавь `{result.missing_package}` в requirements.txt.\n"
+            f"2) Установи: `{sys.executable} -m pip install {result.missing_package}`.\n"
+            "3) Повтори sandbox_test; только после успеха — submit." + stop
+        )
 
     @staticmethod
     def _is_system_or_stdlib_path(path: Path | str | None) -> bool:
@@ -793,13 +925,67 @@ class VortexEnv:
             out.append(f"({total - end} more lines below)")
         return "\n".join(out)
 
+    def _ast_security_error(self, tree: ast.AST) -> str | None:
+        """Block obvious destructive literals in Python before it is written/run."""
+
+        dangerous_calls = {"rmtree", "removedirs", "remove", "unlink", "rmdir"}
+        dangerous_prefixes = (
+            "/etc",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/boot",
+            "/dev",
+            "/proc",
+            "/sys",
+            "c:\\windows",
+        )
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Attribute):
+                name = func.attr
+            elif isinstance(func, ast.Name):
+                name = func.id
+            else:
+                continue
+            if name in dangerous_calls and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    text = arg.value.strip()
+                    low = text.lower()
+                    if text in ("/", "/*", "~", "$HOME") or low.startswith(
+                        dangerous_prefixes
+                    ):
+                        return (
+                            f"destructive path `{text}` in `{name}()` "
+                            "is blocked by SECURITY policy"
+                        )
+            if name in ("system", "run", "call", "Popen") and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    if re.search(
+                        r"rm\s+-rf\s+/|mkfs|shutdown|reboot|poweroff|wipefs",
+                        arg.value,
+                        re.IGNORECASE,
+                    ):
+                        return (
+                            f"destructive shell command in `{name}()` "
+                            "is blocked by SECURITY policy"
+                        )
+        return None
+
     def _lint_content(self, path: Path, content: str) -> str | None:
         suffix = path.suffix.lower()
         if suffix == ".py":
             try:
-                ast.parse(content, filename=str(path))
+                tree = ast.parse(content, filename=str(path))
             except SyntaxError as exc:
                 return f"Python SyntaxError at line {exc.lineno}, col {exc.offset}: {exc.msg}\n  {exc.text or ''}"
+            security_error = self._ast_security_error(tree)
+            if security_error:
+                return f"SecurityError: {security_error}"
         elif suffix == ".json":
             try:
                 json.loads(content)
@@ -807,10 +993,77 @@ class VortexEnv:
                 return f"JSON SyntaxError: {exc}"
         return None
 
+    def _force_rewrite_message(self, path: Path) -> str:
+        return (
+            f"Error: partial edit was NOT applied — частичные edit для `{path}` "
+            "заблокированы после 2 SyntaxError подряд.\n"
+            "НЕ повторяйте `edit` / `insert` / `str_replace_editor` для этого файла.\n"
+            "Перезапишите файл целиком валидным кодом:\n"
+            f'write_file "{path}"\n<полный корректный код>\nend_of_file\n'
+            "Запись будет принята только после успешной проверки ast.parse."
+        )
+
+    def _register_edit_syntax_error(self, path: Path) -> tuple[int, bool]:
+        key = str(path.resolve())
+        streak = self._edit_syntax_streak.get(key, 0) + 1
+        self._edit_syntax_streak[key] = streak
+        blocked = streak >= 2
+        if blocked:
+            self._force_full_rewrite.add(key)
+        return streak, blocked
+
+    def _clear_edit_syntax_guard(self, path: Path) -> None:
+        key = str(path.resolve())
+        self._edit_syntax_streak.pop(key, None)
+        self._force_full_rewrite.discard(key)
+
+    def _is_edit_force_rewrite_blocked(self, path: Path) -> bool:
+        return str(path.resolve()) in self._force_full_rewrite
+
     # =========================================================================
     # Main Command Dispatcher (ACI + CyberSec + Modular Plugins + Shell)
     # =========================================================================
     def communicate(self, action: str, timeout: int | None = None) -> str:
+        """Security-wrapped dispatcher: assess destructive actions, then redact output."""
+
+        from vortexcode.security import assess_command, redact_secrets
+        from vortexcode.security.permissions import apply_profile
+
+        decision = assess_command(action, self.workspace_dir)
+        try:
+            decision = apply_profile(action, decision)
+        except Exception:
+            pass
+        if decision.blocked:
+            return f"🛡️ SECURITY: {decision.summary}. Действие не выполнено."
+        if (
+            decision.requires_confirmation
+            and decision.token not in self.approved_actions
+        ):
+            self.pending_confirmation = decision
+            return (
+                "⚠️ SECURITY: требуется подтверждение.\n"
+                f"Действие: {decision.command[:180]}\n"
+                f"Цель: {', '.join(decision.targets) or '—'}\n"
+                f"Риск: {decision.risk}\n"
+                f"Подтвердите: `/confirm {decision.token}` и повторите команду."
+            )
+        result = self._communicate_impl(action, timeout)
+        return redact_secrets(result)
+
+    def approve_destructive(self, token: str) -> bool:
+        """Approve one pending destructive action by its one-time token."""
+
+        clean = (token or "").strip()
+        if not clean:
+            return False
+        self.approved_actions.add(clean)
+        pending = self.pending_confirmation
+        if pending is not None and getattr(pending, "token", None) == clean:
+            self.pending_confirmation = None
+        return True
+
+    def _communicate_impl(self, action: str, timeout: int | None = None) -> str:
         action = action.strip()
         if not action:
             return ""
@@ -962,6 +1215,34 @@ class VortexEnv:
             step = max(1, self.window_size - self.overlap)
             return self._render_window(center_line=max(1, self.current_line - step))
 
+        if cmd in ("read_document", "doc_read", "extract_document"):
+            return self._handle_read_document(args)
+
+        if cmd in ("lean_check", "lean_verify"):
+            return self._handle_lean_check(args)
+
+        if cmd in ("make_docx", "write_docx"):
+            return self._handle_make_docx(lines, args, raw_arg_tail)
+
+        if cmd in ("make_xlsx", "write_xlsx"):
+            return self._handle_make_xlsx(lines, args, raw_arg_tail)
+
+        if cmd in ("make_pptx", "write_pptx"):
+            return self._handle_make_pptx(lines, args, raw_arg_tail)
+
+        if cmd in ("make_csv", "write_csv"):
+            return self._handle_make_csv(lines, args, raw_arg_tail)
+
+        if cmd == "office_convert":
+            return self._handle_office_convert(args)
+
+        if cmd in (
+            "pdf_info", "pdf_merge", "pdf_split", "pdf_extract", "pdf_keep",
+            "pdf_remove", "pdf_rotate", "pdf_text", "pdf_extract_text",
+            "pdf_annotate", "make_pdf", "pdf_to_docx", "docx_to_pdf",
+        ):
+            return self._handle_pdf_command(cmd, args, raw_arg_tail, lines)
+
         if cmd in ("write_file", "create_file", "save_file"):
             if not args:
                 return "Usage: write_file <filename>\n<content>\nend_of_file"
@@ -971,6 +1252,38 @@ class VortexEnv:
                 return "Usage: write_file [--overwrite] <filename>\n<content>\nend_of_file"
             raw_target = re.sub(r"(?:^|\s)--overwrite(?=\s|$)", " ", raw_arg_tail).strip().strip("\"'<>")
             p = self._resolve_path(raw_target or filtered_args[0], for_write=True)
+            if p.suffix.lower() in {
+                ".docx", ".docm", ".doc", ".xlsx", ".xlsm", ".xls",
+                ".pptx", ".pptm", ".ppt", ".odt", ".ods", ".odp", ".rtf",
+                ".pdf", ".csv",
+            }:
+                return (
+                    f"❌ `{p.suffix}` — это бинарный документ/данные. Не пишите в него "
+                    "текст/код через write_file. Используйте: `make_docx <path>` "
+                    "для Word, `make_xlsx <path>` для Excel, `make_pptx <path>` "
+                    "для PowerPoint, `make_csv <path>` для CSV, `make_pdf <path>` "
+                    "для PDF."
+                )
+            _placeholder_stems = {
+                "имя_файла", "имя_файл", "имяфайла", "файл", "файлик",
+                "filename", "file", "untitled", "newfile", "new_file",
+            }
+            if p.stem.lower() in _placeholder_stems:
+                return (
+                    f"❌ Имя `{p.name}` — это заглушка, а не реальный файл. "
+                    "Выбери настоящее имя, например: `report.docx`, `rasskaz_o_zmejah.docx`, "
+                    "и создай файл нужным инструментом (make_docx/make_xlsx/make_pptx/make_csv/make_pdf "
+                    "или write_file для .md/.txt)."
+                )
+            if p.suffix.lower() == ".py" and self._is_word_document_task():
+                return (
+                    "⛔ Это ДОКУМЕНТНАЯ задача, а не код: Python-скрипт-генератор НЕ нужен, "
+                    "write_file в .py отклонён. Создай документ НАПРЯМУЮ (сразу, одним блоком):\n"
+                    '```\nmake_docx "<Desktop>/rasskaz.docx"\n# Заголовок\n\nТекст рассказа...\n\n'
+                    '## Вывод\n\nИтог...\nend_of_docx\n```\n'
+                    "Для таблицы — `make_xlsx`, для презентации — `make_pptx`, для PDF — `make_pdf`. "
+                    "Не пиши прозу в .py и не создавай скрипты-генераторы."
+                )
             if is_binary_or_image_file(p):
                 return f"Error: Refusing to overwrite binary/image file `{p}` with source text. Write code to `{self.desktop_dir}` instead."
             if self._is_system_or_stdlib_path(p):
@@ -987,6 +1300,30 @@ class VortexEnv:
                     body_lines.pop()
             content = "\n".join(body_lines) + ("\n" if body_lines else "")
 
+            if is_placeholder_file_content(content):
+                self.last_sandbox_passed = False
+                self.last_sandbox_report = "placeholder write_file content rejected"
+                return (
+                    f"❌ Запись `{p}` отклонена: содержимое — заглушка/пустой шаблон, "
+                    "а не рабочий код. Напиши полный готовый код без `TODO`, `pass` и "
+                    "комментариев вроде «готовый рабочий код», затем повтори "
+                    '`write_file "' + str(p.name) + '"`. Файл НЕ изменён.'
+                )
+
+            write_key = str(p.resolve())
+            write_streak = self._write_syntax_streak.get(write_key, 0)
+            if write_streak >= 3:
+                self.last_sandbox_passed = False
+                self.last_sandbox_report = "write_file syntax-error loop guard"
+                return (
+                    f"❌ СТОП ЦИКЛА WRITE_FILE: 3 подряд ошибки записи для `{p}`. "
+                    "Файл не изменён. Начните с минимального валидного скрипта или "
+                    "исправьте код вручную, затем повторите запись."
+                )
+            # A full standalone script must not be merged with the previous one:
+            # auto-inheritance can duplicate functions or drop helper symbols.
+            looks_complete = "if __name__" in content or len(body_lines) >= 100
+
             inherit_note = ""
             inh_cfg = getattr(self.plugins_settings, "code_inheritance", None)
             inh_plugin = self.plugin_manager.get("code_inheritance")
@@ -995,6 +1332,7 @@ class VortexEnv:
                 p.suffix.lower() == ".py"
                 and inh_enabled
                 and not force_overwrite
+                and not looks_complete
                 and "# vortex:no-inherit" not in content
                 and body_lines
             ):
@@ -1010,11 +1348,21 @@ class VortexEnv:
                         run_id=self.active_run_id,
                     )
                     if not inh_res.passed and inh_res.syntax_error:
+                        streak = self._write_syntax_streak.get(write_key, 0) + 1
+                        self._write_syntax_streak[write_key] = streak
                         self.last_sandbox_passed = False
                         self.last_sandbox_report = inh_res.syntax_error
+                        stop = ""
+                        if streak >= 3:
+                            stop = (
+                                "\n\n⛔ ЛИМИТ ПОПЫТОК ИСЧЕРПАН (3 подряд). НЕ повторяйте "
+                                "полный write_file — начните с минимального валидного скрипта."
+                            )
                         return (
-                            f"❌ ПЕСОЧНИЦА ОБНАРУЖИЛА ОШИБКУ (синтаксис в {p.name}, родительский файл не тронут):\n"
-                            f"{inh_res.syntax_error}\nИсправьте синтаксис и выполните `write_file \"{p}\"` ещё раз."
+                            f"❌ ПЕСОЧНИЦА ОБНАРУЖИЛА ОШИБКУ (синтаксис в {p.name}, "
+                            f"попытка {streak}/3, родительский файл не тронут):\n"
+                            f"{inh_res.syntax_error}\n"
+                            f"Исправьте синтаксис и выполните `write_file \"{p}\"` ещё раз.{stop}"
                         )
                     content = inh_res.code
                     if inh_res.inherited_symbols or inh_res.overridden_symbols or inh_res.repairs_applied:
@@ -1022,15 +1370,28 @@ class VortexEnv:
 
             lint_err = self._lint_content(p, content)
             if lint_err:
+                streak = self._write_syntax_streak.get(write_key, 0) + 1
+                self._write_syntax_streak[write_key] = streak
                 self.last_sandbox_passed = False
                 self.last_sandbox_report = lint_err
-                return f"❌ ПЕСОЧНИЦА ОБНАРУЖИЛА ОШИБКУ (синтаксис в {p.name}):\n{lint_err}\nИсправьте синтаксис и выполните `write_file \"{p}\"` ещё раз."
+                stop = ""
+                if streak >= 3:
+                    stop = (
+                        "\n\n⛔ ЛИМИТ ПОПЫТОК ИСЧЕРПАН (3 подряд). НЕ повторяйте полный "
+                        "write_file — начните с минимального валидного скрипта."
+                    )
+                return (
+                    f"❌ ПЕСОЧНИЦА ОБНАРУЖИЛА ОШИБКУ (синтаксис в {p.name}, "
+                    f"попытка {streak}/3):\n{lint_err}\n"
+                    f"Исправьте синтаксис и выполните `write_file \"{p}\"` ещё раз.{stop}"
+                )
             try:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 self._snapshot_before_edit(p)
                 p.write_text(content, encoding="utf-8")
                 self.edited_files.add(str(p.resolve()))
                 self._sync_attachment_mirrors(p, content)
+                self._clear_edit_syntax_guard(p)
             except OSError as exc:
                 return f"Error writing file `{p}`: {exc}\nPlease choose a valid workspace or Desktop path."
             self.open_file = p
@@ -1041,12 +1402,32 @@ class VortexEnv:
                 pass
             sb = self._run_auto_sandbox(p) if body_lines else None
             if sb is not None and not sb.passed:
+                dep_note = self._missing_dependency_note(p, sb)
+                if dep_note:
+                    return (
+                        f"⚠️ Файл `{p}` записан ({len(content.splitlines())} строк), "
+                        f"НО НЕ ХВАТАЕТ ЗАВИСИМОСТИ:{inherit_note}\n"
+                        f"{sb.summary_report}"
+                        + dep_note
+                        + "\n" + self._render_compact_snippet(p, center_line=sb.first_error_line or 1, radius=8)
+                    )
+                streak = self._write_syntax_streak.get(write_key, 0) + 1
+                self._write_syntax_streak[write_key] = streak
                 err_center = sb.first_error_line or 1
+                stop = ""
+                if streak >= 3:
+                    stop = (
+                        "\n\n⛔ ЛИМИТ ПОПЫТОК ИСЧЕРПАН (3 подряд). НЕ повторяйте полный "
+                        "write_file — начните с минимального валидного скрипта."
+                    )
                 return (
-                    f"⚠️ Файл `{p}` записан ({len(content.splitlines())} строк), НО ПЕСОЧНИЦА ОБНАРУЖИЛА ОШИБКУ:{inherit_note}\n"
+                    f"⚠️ Файл `{p}` записан ({len(content.splitlines())} строк), "
+                    f"НО ПЕСОЧНИЦА ОБНАРУЖИЛА ОШИБКУ (попытка {streak}/3):{inherit_note}\n"
                     f"{sb.summary_report}\n\n"
                     + self._render_compact_snippet(p, center_line=err_center, radius=12)
+                    + stop
                 )
+            self._write_syntax_streak.pop(write_key, None)
             sb_note = f"\n{sb.summary_report}" if sb is not None else ""
             return (
                 f"✅ Файл `{p}` успешно создан и записан ({len(content.splitlines())} строк), добавлен в файловый контекст ИИ!"
@@ -1316,6 +1697,8 @@ class VortexEnv:
         if not self.open_file.exists():
             self.open_file.parent.mkdir(parents=True, exist_ok=True)
             self.open_file.write_text("", encoding="utf-8")
+        if self._is_edit_force_rewrite_blocked(self.open_file):
+            return self._force_rewrite_message(self.open_file)
         if ":" not in range_arg:
             range_arg = "1:1"
         try:
@@ -1360,16 +1743,26 @@ class VortexEnv:
                 lint_err = None
 
         if lint_err:
+            assert self.open_file is not None
+            streak, blocked = self._register_edit_syntax_error(self.open_file)
             ctx_s = max(1, start_line - 5)
             ctx_e = min(len(orig_lines), end_line + 5)
             local_ctx = "\n".join(f"{i}:{orig_lines[i - 1]}" for i in range(ctx_s, ctx_e + 1)) if orig_lines else "(empty file)"
+            guard_note = ""
+            if blocked:
+                guard_note = (
+                    f"\n\n⛔ ЧАСТИЧНЫЕ EDIT ЗАБЛОКИРОВАНЫ (SyntaxError подряд: {streak}). "
+                    "Перезапишите файл целиком:\n"
+                    f'write_file "{self.open_file}"\n<полный корректный код>\nend_of_file\n'
+                )
             return (
                 f"Your edit to `{self.open_file}` (lines {start_line}:{end_line}) was NOT applied because it introduced a syntax error:\n"
                 f"{lint_err}\n"
                 f"Current lines {ctx_s}:{ctx_e} in `{self.open_file}`:\n"
                 f"{local_ctx}\n"
                 f"Please fix the line numbers/indentation, OR replace the entire file cleanly using:\n"
-                f"write_file \"{self.open_file}\"\n<full valid code>\nend_of_file\n\n"
+                f"write_file \"{self.open_file}\"\n<full valid code>\nend_of_file\n"
+                f"{guard_note}\n"
                 + self._render_window(self.open_file, center_line=max(1, start_line - 5))
             )
 
@@ -1378,10 +1771,18 @@ class VortexEnv:
             self.open_file.write_text(new_text, encoding="utf-8")
             self.edited_files.add(str(self.open_file.resolve()))
             self._sync_attachment_mirrors(self.open_file, new_text)
+            self._clear_edit_syntax_guard(self.open_file)
         except OSError as exc:
             return f"Error writing file `{self.open_file}`: {exc}\nPlease choose a valid file path to edit."
         sb = self._run_auto_sandbox(self.open_file)
         if not sb.passed:
+            dep_note = self._missing_dependency_note(self.open_file, sb)
+            if dep_note:
+                return (
+                    f"⚠️ Файл обновлен (`{self.open_file}`, строки {start_line}:{end_line}), "
+                    f"НО НЕ ХВАТАЕТ ЗАВИСИМОСТИ:\n{sb.summary_report}"
+                    + dep_note
+                )
             err_center = sb.first_error_line or start_line
             return (
                 f"⚠️ Файл обновлен (`{self.open_file}`, строки {start_line}:{end_line}), НО ПЕСОЧНИЦА ОБНАРУЖИЛА ОШИБКУ:\n"
@@ -1395,6 +1796,515 @@ class VortexEnv:
             + self._render_window(self.open_file, center_line=max(1, start_line - 5))
         )
 
+    def _handle_read_document(self, args: list[str]) -> str:
+        from vortexcode.attachments.extractors import (
+            DOCUMENT_EXTENSIONS,
+            extract_document_text,
+        )
+
+        if not args:
+            return "Usage: read_document <file_path>"
+        path = self._resolve_path(args[0])
+        if not path.is_file():
+            return f"Error: file not found: `{path}`"
+        if path.suffix.lower() not in DOCUMENT_EXTENSIONS:
+            supported = ", ".join(sorted(DOCUMENT_EXTENSIONS))
+            return (
+                f"Error: unsupported document type `{path.suffix}`. "
+                f"Supported: {supported}"
+            )
+        result = extract_document_text(path, max_chars=30000)
+        if not result.ok or not result.text.strip():
+            reason = result.metadata.get("error") or result.metadata.get("note") or "empty"
+            return f"❌ Не удалось извлечь текст из `{path}`: {reason}"
+        return (
+            f"📄 Document: {path} | extractor={result.extractor} | "
+            f"chars={len(result.text)}\n\n{result.text}"
+        )
+
+    def _handle_lean_check(self, args: list[str]) -> str:
+        from vortexcode.equations.solver import run_lean_check
+
+        if not args:
+            return "Usage: lean_check <file.lean>"
+        path = self._resolve_path(args[0])
+        if not path.is_file():
+            return f"Error: Lean file not found: `{path}`"
+        if path.suffix.lower() != ".lean":
+            return f"Error: expected a .lean file, got `{path.suffix}`"
+        snippet = path.read_text(encoding="utf-8", errors="replace")
+        check = run_lean_check(snippet)
+        return f"Lean file: {path}\n{check.format()}"
+
+    def _is_word_document_task(self) -> bool:
+        """True when the current task asks for a document/data deliverable.
+
+        Broadened beyond Word: any document/office/PDF/essay deliverable must be
+        produced with make_* tools, not by writing prose into a Python script.
+        """
+        mode = (self.runtime_mode or "").lower()
+        text = (self.current_task_text or "").lower()
+        fmt = (
+            "word", ".doc", ".docs", ".docx", "ворд", "форд", "докс", "ексел", "эксел",
+            "excel", ".xls", ".xlsx", "эксель", "powerpoint", ".ppt", ".pptx",
+            "поверпоинт", "ппт", "пптикс", "презентац", ".pdf", "pdf", ".csv",
+            ".rtf", ".odt", ".ods", ".odp",
+        )
+        subject = (
+            "рассказ", "эссе", "документ", "отчёт", "отчет", "реферат",
+            "презентац", "таблиц", "слайд", "статья", "статью", "письмо",
+            "резюме", "сочинение", "report", "essay", "document", "presentation",
+            "spreadsheet",
+        )
+        verb = (
+            "созда", "сдела", "сгенерир", "напиши", "подготов", "состав",
+            "оформи", "сформиру", "сохрани", "create", "make", "generate", "write",
+            "build", "export",
+        )
+        is_docs = mode in ("docs", "doc", "document", "documents")
+        has_fmt = any(t in text for t in fmt)
+        has_subject = any(t in text for t in subject)
+        has_verb = any(t in text for t in verb)
+        if is_docs:
+            return True
+        return has_fmt or (has_subject and has_verb)
+
+    def _handle_make_docx(
+        self, lines: list[str], args: list[str], raw_arg_tail: str
+    ) -> str:
+        """Create a .docx directly from Markdown without generating a Python script."""
+
+        from vortexcode.docs.deps import ensure_dependency
+
+        ok_dep, dep_msg = ensure_dependency("python-docx", "docx")
+        if not ok_dep:
+            return f"❌ {dep_msg}\nАльтернатива: создайте `.md` через `write_file`."
+        from docx import Document
+        raw_target = (args[0] if args else raw_arg_tail).strip().strip("\"'<>")
+        if not raw_target:
+            return "Usage: make_docx <file_path>\n<markdown>\nend_of_docx"
+        target = self._resolve_path(raw_target, for_write=True)
+        if target.suffix.lower() != ".docx":
+            target = target.with_suffix(".docx")
+        if self._is_system_or_stdlib_path(target):
+            return f"Error: Refusing to write document to system path `{target}`."
+
+        body = lines[1:]
+        while body and body[-1].strip() in ("end_of_docx", "```", "EOF", "end_of_file"):
+            body.pop()
+        if not any(line.strip() for line in body):
+            return "Error: пустой документ. Передайте Markdown между заголовком и end_of_docx."
+
+        document = Document()
+        index = 0
+        while index < len(body):
+            stripped = body[index].strip()
+            if not stripped:
+                index += 1
+                continue
+            if stripped.startswith("|") and stripped.endswith("|"):
+                rows: list[list[str]] = []
+                while index < len(body) and body[index].strip().startswith("|"):
+                    row = body[index].strip().strip("|")
+                    cells = [cell.strip() for cell in row.split("|")]
+                    if not all(set(cell) <= set("-: ") for cell in cells):
+                        rows.append(cells)
+                    index += 1
+                if rows:
+                    width = max(len(row) for row in rows)
+                    table = document.add_table(rows=len(rows), cols=width)
+                    try:
+                        table.style = "Light List Accent 1"
+                    except Exception:
+                        pass
+                    for row_index, row in enumerate(rows):
+                        for col_index in range(width):
+                            value = row[col_index] if col_index < len(row) else ""
+                            table.rows[row_index].cells[col_index].text = value
+                continue
+            if stripped.startswith("#"):
+                level = min(3, len(stripped) - len(stripped.lstrip("#")))
+                text = stripped[level:].strip()
+                if text:
+                    document.add_heading(text, level=level)
+                index += 1
+                continue
+            if stripped.startswith(("- ", "* ")):
+                document.add_paragraph(stripped[2:].strip(), style="List Bullet")
+                index += 1
+                continue
+            if re.match(r"^\d+[.)]\s+", stripped):
+                text = re.sub(r"^\d+[.)]\s+", "", stripped)
+                document.add_paragraph(text, style="List Number")
+                index += 1
+                continue
+            document.add_paragraph(stripped.replace("**", "").replace("__", ""))
+            index += 1
+
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                from vortexcode.security import backup_before_overwrite
+
+                backup_before_overwrite(target)
+            document.save(str(target))
+        except Exception as exc:
+            return f"Error saving DOCX `{target}`: {exc}"
+        if not target.is_file():
+            return f"❌ DOCX не создан: {target}"
+        size = target.stat().st_size
+        if size <= 0:
+            return f"❌ DOCX пуст: {target}"
+        self.edited_files.add(str(target.resolve()))
+        try:
+            check = Document(str(target))
+            paragraphs = len([p for p in check.paragraphs if p.text.strip()])
+            tables = len(check.tables)
+        except Exception:
+            paragraphs = tables = 0
+        return (
+            f"✅ DOCX создан: {target} | {size} байт | абзацев: {paragraphs} | таблиц: {tables}\n"
+            "Проверка: файл существует и читается. Отдельный Python-скрипт для документа не нужен."
+        )
+
+    def _handle_make_xlsx(
+        self, lines: list[str], args: list[str], raw_arg_tail: str
+    ) -> str:
+        """Create a real .xlsx workbook from Markdown pipe tables."""
+
+        from vortexcode.docs.deps import ensure_dependency
+
+        ok_dep, dep_msg = ensure_dependency("openpyxl", "openpyxl")
+        if not ok_dep:
+            return f"❌ {dep_msg}\nАльтернатива: создайте `.csv` через `make_csv`/`write_file`."
+        import openpyxl
+        from openpyxl.styles import Font
+        raw_target = (args[0] if args else raw_arg_tail).strip().strip("\"'<>")
+        if not raw_target:
+            return "Usage: make_xlsx <file_path>\n<markdown>\nend_of_xlsx"
+        target = self._resolve_path(raw_target, for_write=True)
+        if target.suffix.lower() != ".xlsx":
+            target = target.with_suffix(".xlsx")
+        if self._is_system_or_stdlib_path(target):
+            return f"Error: Refusing to write document to system path `{target}`."
+
+        body = lines[1:]
+        while body and body[-1].strip() in ("end_of_xlsx", "```", "EOF", "end_of_file"):
+            body.pop()
+        if not any(line.strip() for line in body):
+            return "Error: пустой документ. Передайте Markdown с таблицами."
+
+        sheets: dict[str, list[list[str]]] = {"Sheet1": []}
+        charts: dict[str, list[str]] = {}
+        current = "Sheet1"
+        for line in body:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("## "):
+                title = re.sub(r"[\[\]:*?/\\]", "_", stripped[3:].strip())[:31]
+                current = title or "Sheet1"
+                sheets.setdefault(current, [])
+                continue
+            if stripped.startswith("chart:") or stripped.startswith("> chart:"):
+                spec = stripped.split(":", 1)[1].strip()
+                charts.setdefault(current, []).append(spec)
+                continue
+            if stripped.startswith("|") and stripped.endswith("|"):
+                cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+                if all(set(cell) <= set("-: ") for cell in cells):
+                    continue
+                sheets[current].append(cells)
+            else:
+                sheets[current].append([stripped])
+
+        non_empty = {name: rows for name, rows in sheets.items() if rows}
+        if non_empty:
+            sheets = non_empty
+        workbook = openpyxl.Workbook()
+        workbook.remove(workbook.active)
+        total_rows = 0
+        for name, rows in sheets.items():
+            worksheet = workbook.create_sheet(title=(name or "Sheet1")[:31])
+            for row in rows:
+                worksheet.append([_coerce_cell(value) for value in row])
+                total_rows += 1
+            if worksheet.max_row >= 1:
+                for cell in worksheet[1]:
+                    cell.font = Font(bold=True)
+                worksheet.freeze_panes = "A2"
+                for column in worksheet.columns:
+                    length = max(
+                        (len(str(cell.value)) if cell.value is not None else 0)
+                        for cell in column
+                    )
+                    worksheet.column_dimensions[column[0].column_letter].width = min(
+                        60, max(10, length + 2)
+                    )
+            for spec in charts.get(name, []):
+                chart_out = _try_add_chart(workbook, worksheet, spec)
+                if chart_out:
+                    total_rows += 1  # chart anchors write into extra rows
+
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                from vortexcode.security import backup_before_overwrite
+
+                backup_before_overwrite(target)
+            workbook.save(str(target))
+        except Exception as exc:
+            return f"Error saving XLSX `{target}`: {exc}"
+        if not target.is_file():
+            return f"❌ XLSX не создан: {target}"
+        self.edited_files.add(str(target.resolve()))
+        size = target.stat().st_size
+        try:
+            check = openpyxl.load_workbook(
+                str(target), read_only=True, data_only=True
+            )
+            sheet_count = len(check.sheetnames)
+            row_count = sum(sheet.max_row for sheet in check.worksheets)
+        except Exception:
+            sheet_count, row_count = len(sheets), total_rows
+        return (
+            f"✅ XLSX создан: {target} | {size} байт | листов: {sheet_count} | "
+            f"строк: {row_count}\n"
+            "Проверка: файл читается как Excel. Python-скрипт не нужен."
+        )
+
+    def _handle_make_pptx(
+        self, lines: list[str], args: list[str], raw_arg_tail: str
+    ) -> str:
+        """Create a .pptx presentation from Markdown (## titles, bullets, tables, images)."""
+        raw_target = (args[0] if args else raw_arg_tail).strip().strip("\"'<>")
+        if not raw_target:
+            return "Usage: make_pptx <file_path>\n<markdown>\nend_of_pptx"
+        target = self._resolve_path(raw_target, for_write=True)
+        if target.suffix.lower() != ".pptx":
+            target = target.with_suffix(".pptx")
+        if self._is_system_or_stdlib_path(target):
+            return f"Error: Refusing to write presentation to system path `{target}`."
+        body = lines[1:]
+        if not any(line.strip() for line in body):
+            return "Error: пустая презентация. Передайте Markdown (## Слайд) между заголовком и end_of_pptx."
+        from vortexcode.docs.deps import ensure_dependency
+
+        ok_dep, dep_msg = ensure_dependency("python-pptx", "pptx")
+        if not ok_dep:
+            return f"❌ {dep_msg}"
+        try:
+            from vortexcode.presentations import markdown_to_pptx
+
+            if target.exists():
+                from vortexcode.security import backup_before_overwrite
+
+                backup_before_overwrite(target)
+            slides, shapes = markdown_to_pptx(body, target)
+        except (ImportError, RuntimeError) as exc:
+            return f"❌ {exc}"
+        except ValueError as exc:
+            return f"❌ {exc}"
+        except Exception as exc:
+            return f"Error saving PPTX `{target}`: {exc}"
+        if not target.is_file() or target.stat().st_size <= 0:
+            return f"❌ PPTX не создан: {target}"
+        return (
+            f"✅ PPTX создан: {target} | {target.stat().st_size} байт | "
+            f"слайдов: {slides} | элементов: {shapes}\n"
+            "Проверка: файл читается как PowerPoint."
+        )
+
+    def _handle_make_csv(
+        self, lines: list[str], args: list[str], raw_arg_tail: str
+    ) -> str:
+        """Create CSV/TSV files from Markdown pipe tables."""
+        raw_target = (args[0] if args else raw_arg_tail).strip().strip("\"'<>")
+        if not raw_target:
+            return "Usage: make_csv <file_path> [--delimiter=;|--tsv]\n<markdown>\nend_of_csv"
+        target = self._resolve_path(raw_target, for_write=True)
+        delimiter = ","
+        encoding = "utf-8-sig"
+        for arg in args[1:]:
+            if arg.startswith("--delimiter="):
+                delimiter = arg.split("=", 1)[1]
+            elif arg == "--tsv":
+                delimiter = "\t"
+            elif arg in ("--no-bom",):
+                encoding = "utf-8"
+        if target.suffix.lower() == ".tsv":
+            delimiter = "\t"
+        if target.suffix.lower() not in (".csv", ".tsv"):
+            target = target.with_suffix(".csv")
+        if self._is_system_or_stdlib_path(target):
+            return f"Error: Refusing to write CSV to system path `{target}`."
+
+        body = lines[1:]
+        while body and body[-1].strip() in ("end_of_csv", "```", "EOF", "end_of_file"):
+            body.pop()
+        tables: dict[str, list[list[str]]] = {"Data": []}
+        current = "Data"
+        saw_table = False
+        for line in body:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("## "):
+                current = re.sub(r"[\[\]:*?/\\]", "_", stripped[3:].strip())[:31] or "Data"
+                tables.setdefault(current, [])
+                continue
+            if stripped.startswith("|") and stripped.endswith("|"):
+                cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+                if all(set(cell) <= set("-: ") for cell in cells):
+                    continue
+                tables[current].append(cells)
+                saw_table = True
+            elif not saw_table:
+                # Single-column CSV from plain lines.
+                tables[current].append([stripped])
+
+        non_empty = {name: rows for name, rows in tables.items() if rows}
+        if not non_empty:
+            return "Error: пустой CSV. Передайте Markdown-таблицы или строки."
+        rows_written = 0
+        if len(non_empty) == 1:
+            rows_written = self._write_one_csv(target, next(iter(non_empty.values())), delimiter, encoding)
+        else:
+            import csv as csv_module
+
+            base = target
+            names: list[str] = []
+            for name, rows in non_empty.items():
+                part = base.with_name(f"{base.stem}_{name}{base.suffix}")
+                count = self._write_one_csv(part, rows, delimiter, encoding)
+                rows_written += count
+                names.append(part.name)
+            return (
+                f"✅ CSV созданы: {base.parent} | файлов: {len(names)} | строк: {rows_written}\n  "
+                + ", ".join(names)
+            )
+        if not target.is_file() or target.stat().st_size <= 0:
+            return f"❌ CSV не создан: {target}"
+        return (
+            f"✅ CSV создан: {target} | {target.stat().st_size} байт | "
+            f"строк: {rows_written} | разделитель: {delimiter!r} | кодировка: {encoding}"
+        )
+
+    def _write_one_csv(
+        self, target: Path, rows: list[list[str]], delimiter: str, encoding: str
+    ) -> int:
+        import csv as csv_module
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            from vortexcode.security import backup_before_overwrite
+
+            backup_before_overwrite(target)
+        with open(target, "w", newline="", encoding=encoding) as fh:
+            writer = csv_module.writer(fh, delimiter=delimiter)
+            for row in rows:
+                writer.writerow(row)
+        return len(rows)
+
+    def _handle_office_convert(self, args: list[str]) -> str:
+        if not args:
+            return (
+                "Usage: office_convert <файл> [<целевой файл или формат>]\n"
+                "Примеры: office_convert old.doc new.docx | office_convert report.docx pdf | "
+                "office_convert data.xls xlsx"
+            )
+        src = self._resolve_path(args[0])
+        target: Path | None = None
+        out_format: str | None = None
+        if len(args) > 1:
+            raw = args[1].strip().strip("\"'<>")
+            p_raw = Path(raw)
+            if p_raw.suffix or raw.startswith(".") or "/" in raw or "\\" in raw:
+                target = self._resolve_path(raw, for_write=True)
+            else:
+                out_format = raw
+        from vortexcode.docs.convert import office_convert
+
+        return office_convert(src, target, out_format=out_format)
+
+    def _handle_pdf_command(
+        self, cmd: str, args: list[str], raw_arg_tail: str, lines: list[str]
+    ) -> str:
+        from vortexcode import pdf as pdf_mod
+
+        def src0() -> Path:
+            if not args:
+                raise pdf_mod.PdfError("Укажите путь к PDF-файлу.")
+            return self._resolve_path(args[0])
+
+        try:
+            if cmd == "pdf_info":
+                return pdf_mod.pdf_info(src0())
+            if cmd == "pdf_merge":
+                if len(args) < 3:
+                    return "Usage: pdf_merge <out.pdf> <file1.pdf> <file2.pdf> ..."
+                out = self._resolve_path(args[0], for_write=True)
+                inputs = [self._resolve_path(a) for a in args[1:]]
+                return pdf_mod.pdf_merge(out, *inputs)
+            if cmd == "pdf_split":
+                out_dir = self._resolve_path(args[1], for_write=True) if len(args) > 1 else None
+                return pdf_mod.pdf_split(src0(), out_dir)
+            if cmd in ("pdf_extract", "pdf_keep"):
+                spec = args[1] if len(args) > 1 else None
+                out = self._resolve_path(args[2], for_write=True) if len(args) > 2 else None
+                return pdf_mod.pdf_extract(src0(), spec, out)
+            if cmd == "pdf_remove":
+                if len(args) < 2:
+                    return "Usage: pdf_remove <file.pdf> <страницы, напр. 2-4,7> [out.pdf]"
+                out = self._resolve_path(args[2], for_write=True) if len(args) > 2 else None
+                return pdf_mod.pdf_remove_pages(src0(), args[1], out)
+            if cmd == "pdf_rotate":
+                if len(args) < 2:
+                    return "Usage: pdf_rotate <file.pdf> <90|180|270> [страницы] [out.pdf]"
+                try:
+                    angle = int(args[1])
+                except ValueError:
+                    return f"❌ Некорректный угол: {args[1]}"
+                spec = args[2] if len(args) > 2 else None
+                out = self._resolve_path(args[3], for_write=True) if len(args) > 3 else None
+                return pdf_mod.pdf_rotate(src0(), angle, spec, out)
+            if cmd in ("pdf_text", "pdf_extract_text"):
+                clean_args = [a for a in args if a != "--tables"]
+                spec = clean_args[1] if len(clean_args) > 1 else None
+                with_tables = "--tables" in args
+                return pdf_mod.pdf_extract_text(src0(), spec, with_tables=with_tables)
+            if cmd == "pdf_annotate":
+                if len(args) < 3:
+                    return "Usage: pdf_annotate <file.pdf> <страница> \"<текст комментария>\" [out.pdf]"
+                try:
+                    page = int(args[1])
+                except ValueError:
+                    return f"❌ Некорректный номер страницы: {args[1]}"
+                text = raw_arg_tail.split(None, 2)[2].strip("\"'<>") if len(raw_arg_tail.split(None, 2)) > 2 else " ".join(args[2:])
+                out = self._resolve_path(args[3], for_write=True) if len(args) > 3 else None
+                return pdf_mod.pdf_annotate(src0(), page, text, out)
+            if cmd == "make_pdf":
+                if not args:
+                    return "Usage: make_pdf <file.pdf>\n<markdown>\nend_of_pdf"
+                target = self._resolve_path(args[0], for_write=True)
+                body_lines = lines[1:]
+                while body_lines and body_lines[-1].strip() in ("end_of_pdf", "```", "EOF", "end_of_file"):
+                    body_lines.pop()
+                if not any(line.strip() for line in body_lines):
+                    return "Error: пустой PDF. Передайте Markdown между заголовком и end_of_pdf."
+                return pdf_mod.make_pdf(target, "\n".join(body_lines))
+            if cmd == "pdf_to_docx":
+                out = self._resolve_path(args[1], for_write=True) if len(args) > 1 else None
+                return pdf_mod.pdf_to_docx(src0(), out)
+            if cmd == "docx_to_pdf":
+                out = self._resolve_path(args[1], for_write=True) if len(args) > 1 else None
+                return pdf_mod.docx_to_pdf(src0(), out)
+            return f"❌ Неизвестная PDF-команда: {cmd}"
+        except pdf_mod.PdfError as exc:
+            return f"❌ {exc}"
+        except Exception as exc:
+            return f"❌ Ошибка PDF ({cmd}): {exc}"
+
     def _handle_insert(self, lines: list[str], args: list[str]) -> str:
         if self.open_file is not None and self._is_system_or_stdlib_path(self.open_file):
             return (
@@ -1407,6 +2317,8 @@ class VortexEnv:
                 self.open_file = redirected
         if not self.open_file or not self.open_file.exists():
             return "Error: No file is open."
+        if self._is_edit_force_rewrite_blocked(self.open_file):
+            return self._force_rewrite_message(self.open_file)
         if not args or not args[0].isdigit():
             return "Usage: insert <line_number>\n<text_to_insert>\nend_of_insert"
         line_no = int(args[0])
@@ -1431,9 +2343,17 @@ class VortexEnv:
             self.open_file.write_text(new_text, encoding="utf-8")
             self.edited_files.add(str(self.open_file.resolve()))
             self._sync_attachment_mirrors(self.open_file, new_text)
+            self._clear_edit_syntax_guard(self.open_file)
         except OSError as exc:
             return f"Error inserting into `{self.open_file}`: {exc}"
         sb = self._run_auto_sandbox(self.open_file)
+        if not sb.passed:
+            dep_note = self._missing_dependency_note(self.open_file, sb)
+            if dep_note:
+                return (
+                    f"⚠️ Вставка применена, НО НЕ ХВАТАЕТ ЗАВИСИМОСТИ:\n{sb.summary_report}"
+                    + dep_note
+                )
         prefix = (
             f"⚠️ Вставка применена, НО ПЕСОЧНИЦА ОБНАРУЖИЛА ОШИБКУ:\n{sb.summary_report}\n"
             if not sb.passed
@@ -1462,6 +2382,13 @@ class VortexEnv:
         if redirected_t is not None:
             target = self._redirect_harness_write_to_desktop(redirected_t)
 
+        if (
+            subcmd in ("str_replace", "insert")
+            and target.exists()
+            and self._is_edit_force_rewrite_blocked(target)
+        ):
+            return self._force_rewrite_message(target)
+
         if subcmd == "create":
             content = "\n".join(lines[1:]) if len(lines) > 1 else (" ".join(args[2:]) if len(args) > 2 else "")
             try:
@@ -1470,6 +2397,7 @@ class VortexEnv:
                 target.write_text(content, encoding="utf-8")
                 self.edited_files.add(str(target.resolve()))
                 self._sync_attachment_mirrors(target, content)
+                self._clear_edit_syntax_guard(target)
             except OSError as exc:
                 return f"Error creating `{target}`: {exc}"
             self.open_file = target
@@ -1499,6 +2427,7 @@ class VortexEnv:
                 target.write_text(new_text, encoding="utf-8")
                 self.edited_files.add(str(target.resolve()))
                 self._sync_attachment_mirrors(target, new_text)
+                self._clear_edit_syntax_guard(target)
             except OSError as exc:
                 return f"Error replacing in `{target}`: {exc}"
             self.open_file = target
@@ -1786,6 +2715,15 @@ class VortexEnv:
         # Strip leading `bash ` if invoked via FunctionCallingParser
         if command.startswith("bash "):
             command = command[5:].strip()
+        # Long-running network/install/unpack operations need more than the default.
+        if re.match(
+            r"^\s*(git\s+(clone|fetch|pull)|curl|wget|pip3?\s+install|"
+            r"python[0-9.]*\s+-m\s+pip|unzip|tar\b|7z|dnf|apt(-get)?|"
+            r"npm\s+(i|install)|yum|pacman)",
+            command,
+            re.IGNORECASE,
+        ):
+            timeout = max(timeout, 300)
         env = os.environ.copy()
         env.update(self.env_vars)
         session_kwargs: dict[str, object] = {}

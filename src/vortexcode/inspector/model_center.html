@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VortexCode — AI Model Center</title>
+  <link rel="stylesheet" href="/model-center.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/model-center" aria-label="VortexCode AI Model Center">
+      <span class="logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="34" height="34" role="img" aria-label="VortexCode logo">
+          <defs>
+            <linearGradient id="vx" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#06b6d4"/>
+              <stop offset="1" stop-color="#3b82f6"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="44" height="44" rx="11" fill="#0b0f17" stroke="url(#vx)" stroke-width="2"/>
+          <path d="M12 15 L24 35 L36 15" fill="none" stroke="url(#vx)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M17 15 L24 27 L31 15" fill="none" stroke="#7dd3fc" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+        </svg>
+      </span>
+      <span class="brand-text">
+        <strong>VORTEXCODE</strong>
+        <small>AI MODEL CENTER</small>
+      </span>
+    </a>
+    <div class="section-chip" id="section-chip">Overview</div>
+    <div class="topbar-right">
+      <span class="pill pill-model" id="active-model-pill" title="Активная модель">Model: —</span>
+      <span class="pill" id="hardware-pill" title="Оборудование">HW: —</span>
+      <span class="pill" id="notifications-pill" title="Ошибки и уведомления">● 0</span>
+      <button class="icon-btn" id="settings-jump" title="Настройки" aria-label="Настройки">⚙</button>
+    </div>
+  </header>
+
+  <nav class="navbar" aria-label="Разделы AI Model Center">
+    <button class="nav-btn active" data-view="overview">Overview</button>
+    <button class="nav-btn" data-view="local">Local Models</button>
+    <button class="nav-btn" data-view="cloud">Cloud AI</button>
+    <button class="nav-btn" data-view="colab">Google Colab</button>
+    <button class="nav-btn" data-view="notebooks">My Notebooks</button>
+    <button class="nav-btn" data-view="downloads">Downloads <span class="badge" id="downloads-badge">0</span></button>
+    <button class="nav-btn" data-view="sessions">Active Sessions <span class="badge" id="sessions-badge">0</span></button>
+    <button class="nav-btn" data-view="settings">Settings</button>
+  </nav>
+
+  <main class="page" id="page">
+    <section class="view active" id="view-overview">
+      <div class="hero-grid">
+        <div class="card hero-card">
+          <div class="card-title-row">
+            <h2>Текущая модель</h2>
+            <span class="status-dot" id="overview-model-status">—</span>
+          </div>
+          <div class="hero-model" id="overview-active-model">Модель не выбрана</div>
+          <p class="muted" id="overview-active-meta">Активируйте локальную, облачную или Colab-модель.</p>
+          <div class="btn-row">
+            <button class="btn primary" data-go="local">Выбрать модель</button>
+            <button class="btn ghost" id="overview-chat-test">Проверить чат</button>
+          </div>
+          <pre class="chat-probe" id="chat-probe-output" hidden></pre>
+        </div>
+        <div class="card">
+          <div class="card-title-row">
+            <h2>Оборудование</h2>
+            <button class="btn small ghost" id="refresh-hardware">Обновить</button>
+          </div>
+          <div class="kv-grid" id="hardware-grid">
+            <div class="kv"><span>Статус</span><strong>Загрузка…</strong></div>
+          </div>
+          <p class="muted small" id="hardware-note"></p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <h2>Рекомендации под ваше железо</h2>
+          <span class="muted small" id="recommendation-date"></span>
+        </div>
+        <div class="rec-grid" id="recommendation-grid"></div>
+      </div>
+
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-title-row"><h2>Установленные модели</h2><span class="badge" id="installed-count">0</span></div>
+          <div class="compact-list" id="overview-installed"></div>
+        </div>
+        <div class="card">
+          <div class="card-title-row"><h2>Активные сессии</h2></div>
+          <div class="compact-list" id="overview-sessions"></div>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-title-row"><h2>Последние действия</h2></div>
+          <div class="event-list" id="overview-events"></div>
+        </div>
+        <div class="card">
+          <div class="card-title-row"><h2>Загрузки и задачи</h2></div>
+          <div class="compact-list" id="overview-jobs"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-local">
+      <div class="section-head">
+        <div>
+          <h1>Local Models</h1>
+          <p class="muted">GGUF-модели с проверенными Hugging Face URL, авто-подбором квантования и реальной оценкой памяти.</p>
+        </div>
+        <div class="btn-row">
+          <button class="btn ghost" id="runtime-refresh">Проверить backend</button>
+          <button class="btn primary" id="install-runtime">Install llama.cpp runtime</button>
+        </div>
+      </div>
+      <div class="card" id="runtime-card">
+        <div class="card-title-row"><h2>Локальный runtime</h2></div>
+        <div class="compact-list" id="runtime-status">Проверка…</div>
+      </div>
+      <div class="catalog-grid" id="local-catalog"></div>
+    </section>
+
+    <section class="view" id="view-cloud">
+      <div class="section-head">
+        <div>
+          <h1>Cloud AI</h1>
+          <p class="muted">Бесплатные тарифы и квоты провайдеров. Ключи проверяются реальным запросом и хранятся в защищённом хранилище.</p>
+        </div>
+        <div class="btn-row">
+          <button class="btn ghost" id="cloud-refresh-catalog">Обновить каталог</button>
+          <span class="pill" id="key-backend-pill">Key storage: —</span>
+        </div>
+      </div>
+      <div class="provider-grid" id="cloud-providers"></div>
+    </section>
+
+    <section class="view" id="view-colab">
+      <div class="section-head">
+        <div>
+          <h1>Google Colab Autopilot</h1>
+          <p class="muted">Один раз авторизуйте Google — дальше VortexCode сам создаст сессию, подготовит notebook, скачает модель и подключит её к чату.</p>
+        </div>
+        <div class="btn-row">
+          <button class="btn ghost" id="colab-install">Install CLI</button>
+          <button class="btn ghost" data-action="colab-auth-status">Проверить авторизацию</button>
+          <button class="btn primary" id="colab-login">Авторизация Google</button>
+          <button class="btn ghost" id="colab-recover">Recover sessions</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title-row"><h2>Состояние Colab</h2><span class="pill" id="colab-status-pill">—</span></div>
+        <div class="compact-list" id="colab-status"></div>
+      </div>
+      <div class="card">
+        <div class="card-title-row"><h2>Autopilot Dashboard</h2><span class="muted small" id="colab-job-title"></span></div>
+        <div class="progress-shell"><div class="progress-bar" id="colab-progress"></div></div>
+        <p class="muted small" id="colab-job-message">Запуск ещё не начат.</p>
+        <pre class="log-panel" id="colab-job-log">Лог появится здесь.</pre>
+      </div>
+      <div class="catalog-grid" id="colab-catalog"></div>
+      <div class="card">
+        <div class="card-title-row"><h2>Colab Sessions</h2><button class="btn small ghost" id="colab-sessions-refresh">Обновить</button></div>
+        <div class="table-wrap"><table class="data-table" id="colab-sessions"></table></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-notebooks">
+      <div class="section-head">
+        <div>
+          <h1>My Notebooks</h1>
+          <p class="muted">Импорт .ipynb, статический аудит безопасности, изолированная рабочая копия и запуск локально или в Colab.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title-row"><h2>Добавить notebook</h2></div>
+        <div class="form-grid">
+          <div>
+            <label for="nb-path">Путь к файлу на этой машине</label>
+            <input id="nb-path" type="text" placeholder="/path/to/model.ipynb" />
+          </div>
+          <div>
+            <label for="nb-file">Или загрузить файл</label>
+            <input id="nb-file" type="file" accept=".ipynb" />
+          </div>
+          <div>
+            <label for="nb-mode">Режим исполнения</label>
+            <select id="nb-mode">
+              <option value="local">Local (nbconvert)</option>
+              <option value="colab">Google Colab</option>
+            </select>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn primary" id="nb-import">Импортировать и проверить</button>
+        </div>
+      </div>
+      <div class="notebook-grid" id="notebook-list"></div>
+    </section>
+
+    <section class="view" id="view-downloads">
+      <div class="section-head">
+        <div>
+          <h1>Downloads</h1>
+          <p class="muted">Реальный прогресс, скорость, ETA, пауза, возобновление и проверка целостности GGUF.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title-row"><h2>Очередь загрузок</h2></div>
+        <div id="downloads-list" class="downloads-list"></div>
+      </div>
+      <div class="card">
+        <div class="card-title-row"><h2>История тестирования</h2></div>
+        <div id="testing-history" class="compact-list"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-sessions">
+      <div class="section-head">
+        <div>
+          <h1>Active Sessions</h1>
+          <p class="muted">Локальные серверы, Colab-сессии и подключённые notebook endpoints.</p>
+        </div>
+        <div class="btn-row">
+          <button class="btn ghost" id="stop-all-local">Stop all local</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title-row"><h2>Local runtimes</h2></div>
+        <div class="compact-list" id="local-sessions"></div>
+      </div>
+      <div class="card">
+        <div class="card-title-row"><h2>Colab & Notebooks</h2></div>
+        <div class="compact-list" id="remote-sessions"></div>
+      </div>
+      <div class="card">
+        <div class="card-title-row"><h2>Активные задачи</h2></div>
+        <div class="compact-list" id="sessions-jobs"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-settings">
+      <div class="section-head">
+        <div>
+          <h1>Settings</h1>
+          <p class="muted">Настройки сохраняются между запусками и не перезаписываются без вашего действия.</p>
+        </div>
+        <div class="btn-row">
+          <button class="btn primary" id="settings-save">Сохранить настройки</button>
+        </div>
+      </div>
+      <div class="split-grid">
+        <div class="card">
+          <h2>Модели и runtime</h2>
+          <div class="form-stack" id="settings-form">
+            <label>Директория моделей<input id="set-models-dir" type="text" /></label>
+            <label>Предпочитаемое квантование
+              <select id="set-quant">
+                <option>Q4_K_M</option><option>Q5_K_M</option><option>IQ4_XS</option><option>Q6_K</option><option>Q8_0</option>
+              </select>
+            </label>
+            <label>Локальный backend
+              <select id="set-backend"><option value="auto">Auto</option><option value="llama.cpp">llama.cpp</option><option value="ollama">Ollama</option></select>
+            </label>
+            <div class="two-col">
+              <label>Лимит загрузки, ГБ<input id="set-max-download" type="number" min="0" step="1" /></label>
+              <label>GPU layers (-1 = авто)<input id="set-gpu-layers" type="number" min="-1" step="1" /></label>
+            </div>
+            <label>Модель по умолчанию<select id="set-default-model"></select></label>
+            <label>Резервная модель<select id="set-fallback-model"></select></label>
+            <label class="check"><input id="set-auto-start" type="checkbox" /> Автозапуск локальной модели при обращении</label>
+            <label class="check"><input id="set-auto-recovery" type="checkbox" /> Автоматически проверять и восстанавливать сессии</label>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Генерация</h2>
+          <div class="form-stack">
+            <div class="two-col">
+              <label>Temperature<input id="set-temperature" type="number" min="0" max="2" step="0.05" /></label>
+              <label>Top P<input id="set-top-p" type="number" min="0" max="1" step="0.05" /></label>
+            </div>
+            <div class="two-col">
+              <label>Max tokens<input id="set-max-tokens" type="number" min="1" max="32768" step="1" /></label>
+              <label>Context (num_ctx)<input id="set-num-ctx" type="number" min="512" max="262144" step="512" /></label>
+            </div>
+            <label>Colab device
+              <select id="set-colab-device"><option value="auto">Auto</option><option value="gpu">GPU (T4)</option><option value="cpu">CPU</option><option value="tpu">TPU</option></select>
+            </label>
+            <label>Colab session prefix<input id="set-colab-session" type="text" /></label>
+            <label>Colab timeout, сек<input id="set-colab-timeout" type="number" min="300" step="60" /></label>
+            <label>Политика notebooks
+              <select id="set-notebook-policy"><option value="confirm">Подтверждать недоверенный код</option><option value="always">Всегда подтверждать</option></select>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Хранилище и данные</h2>
+        <div class="kv-grid" id="settings-meta"></div>
+        <h3>Control token</h3>
+        <p class="muted small">Если сервер запущен с VORTEX_CONTROL_TOKEN, введите токен — он сохранится только в localStorage браузера и отправляется в заголовке X-Vortex-Token.</p>
+        <div class="inline-row">
+          <input id="control-token" type="password" placeholder="X-Vortex-Token" autocomplete="off" />
+          <button class="btn ghost" id="save-token">Сохранить токен</button>
+          <button class="btn ghost" id="clear-token">Очистить</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <h2 id="modal-title">Диалог</h2>
+        <button class="icon-btn" id="modal-close" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-actions" id="modal-actions"></div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+  <script src="/model-center.js"></script>
+</body>
+</html>

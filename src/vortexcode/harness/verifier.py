@@ -458,6 +458,10 @@ class ExecutionHarness:
                             dst = (active_ws / rel_k).resolve()
                             if dst != active_ws and active_ws not in dst.parents:
                                 raise ValueError(f"Unsafe patch path outside workspace: {rel_k}")
+                            if dst.is_file():
+                                from vortexcode.security import backup_before_overwrite
+
+                                backup_before_overwrite(dst)
                             iso.snapshot_file(dst)
                             dst.parent.mkdir(parents=True, exist_ok=True)
                             dst.write_text(file_body, encoding="utf-8")
@@ -469,7 +473,12 @@ class ExecutionHarness:
                                 rel_s = ln[4:].split("\t", 1)[0].strip()
                                 if rel_s.startswith(("a/", "b/")):
                                     rel_s = rel_s[2:]
-                                iso.snapshot_file(active_ws / rel_s.lstrip("/"))
+                                target_patch = active_ws / rel_s.lstrip("/")
+                                if target_patch.is_file():
+                                    from vortexcode.security import backup_before_overwrite
+
+                                    backup_before_overwrite(target_patch)
+                                iso.snapshot_file(target_patch)
                         changed_paths = apply_unified_diff(active_ws, patch_payload)
                     else:
                         raise TypeError("patch_generator must return unified diff str or dict[path, content]")
@@ -617,6 +626,7 @@ class ExecutionHarnessPlugin(VortexPlugin):
             "harness_verify": self._cmd_harness_verify,
             "harness_rollback": self._cmd_harness_rollback,
             "harness_trace": self._cmd_harness_trace,
+            "verify_output": self._cmd_verify_output,
         }
 
     @staticmethod
@@ -677,6 +687,19 @@ class ExecutionHarnessPlugin(VortexPlugin):
     @staticmethod
     def _cmd_harness_rollback(args: list[str], raw_action: str, env: Any) -> str:
         return env.harness.rollback_last()
+
+    @staticmethod
+    def _cmd_verify_output(args: list[str], raw_action: str, env: Any) -> str:
+        from vortexcode.agent.output_check import verify_output
+
+        if not args:
+            return "Usage: verify_output <file_path>"
+        target = env._resolve_path(args[0])
+        check = verify_output(target)
+        lines = [check.summary()]
+        if check.preview:
+            lines.append("Начало файла:\n" + check.preview)
+        return "\n".join(lines)
 
     @staticmethod
     def _cmd_harness_trace(args: list[str], raw_action: str, env: Any) -> str:

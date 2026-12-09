@@ -42,6 +42,8 @@ class SandboxResult:
     runtime_output: str = ""
     summary_report: str = ""
     first_error_line: int | None = None
+    missing_module: str = ""
+    missing_package: str = ""
 
 
 _COMMON_STDLIB_MODULES = {
@@ -74,6 +76,29 @@ _COMMON_STDLIB_MODULES = {
 }
 
 _BUILTIN_NAMES = set(dir(__builtins__)) if isinstance(__builtins__, dict) else set(dir(__builtins__))
+
+_PIP_PACKAGE_HINTS = {
+    "telebot": "pyTelegramBotAPI",
+    "telegram": "python-telegram-bot",
+    "PIL": "Pillow",
+    "cv2": "opencv-python",
+    "sklearn": "scikit-learn",
+    "yaml": "pyyaml",
+    "bs4": "beautifulsoup4",
+    "dotenv": "python-dotenv",
+    "flask": "Flask",
+    "django": "Django",
+    "pandas": "pandas",
+    "numpy": "numpy",
+    "requests": "requests",
+    "httpx": "httpx",
+    "aiohttp": "aiohttp",
+    "discord": "discord.py",
+    "pygame": "pygame",
+    "serial": "pyserial",
+    "OpenSSL": "pyOpenSSL",
+    "Crypto": "pycryptodome",
+}
 
 
 _SITECUSTOMIZE_TEMPLATE = r'''
@@ -1010,6 +1035,14 @@ class SandboxVerifier:
             first_line = static_line or rt_line
             passed = (len(static_errors) == 0) and (runtime_err is None)
 
+            missing_module = ""
+            missing_package = ""
+            if runtime_err:
+                match = re.search(r"ModuleNotFoundError:\s*No module named ['\"]([^'\"]+)['\"]", runtime_err)
+                if match:
+                    missing_module = match.group(1).split(".")[0]
+                    missing_package = _PIP_PACKAGE_HINTS.get(missing_module, missing_module)
+
             report_lines = [f"[ПЕСОЧНИЦА / АВТОПРОВЕРКА КОДА: `{p.name}`]"]
             if passed:
                 report_lines.append("✅ Статический анализ (AST) и тестовый запуск в песочнице прошли БЕЗ ОШИБОК.")
@@ -1023,10 +1056,18 @@ class SandboxVerifier:
                 if runtime_err:
                     report_lines.append("❌ ОБНАРУЖЕНА ОШИБКА ПРИ ТЕСТОВОМ ЗАПУСКЕ (TRACEBACK):")
                     report_lines.append(runtime_err)
-                report_lines.append(
-                    f"🔧 ИСПРАВЬТЕ указанные ошибки в файле `{p}` через `write_file` или `edit` "
-                    "и НЕ завершайте задачу (`submit`), пока песочница не вернёт ✅!"
-                )
+                if missing_module:
+                    report_lines.append("")
+                    report_lines.append(f"📦 НЕ ХВАТАЕТ ЗАВИСИМОСТИ: `{missing_module}` (pip: `{missing_package}`)")
+                    report_lines.append("Это НЕ синтаксическая ошибка. Не переписывай import вслепую.")
+                    report_lines.append(f"Добавь в requirements.txt: `{missing_package}`")
+                    report_lines.append(f"Установи: `{sys.executable} -m pip install {missing_package}`")
+                    report_lines.append("Затем повтори `sandbox_test` и только после успеха — `submit`.")
+                else:
+                    report_lines.append(
+                        f"🔧 ИСПРАВЬТЕ указанные ошибки в файле `{p}` через `write_file` или `edit` "
+                        "и НЕ завершайте задачу (`submit`), пока песочница не вернёт ✅!"
+                    )
             if static_warnings:
                 report_lines.append("⚠️ Предупреждения: " + "; ".join(static_warnings[:4]))
 
@@ -1039,6 +1080,8 @@ class SandboxVerifier:
                 runtime_output=runtime_out,
                 summary_report="\n".join(report_lines),
                 first_error_line=first_line,
+                missing_module=missing_module,
+                missing_package=missing_package,
             )
 
         if suffix == ".json":

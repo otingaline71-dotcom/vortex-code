@@ -1,0 +1,34 @@
+# VortexCode / OpenCode terminal harness policy.
+# Consumed by src/vortexcode/launcher/boot.py and sysinfo.py.
+harness:
+  tui: opencode
+  security: strict
+  optimization: lean
+
+  security_policy:
+    mode: strict
+    require_confirmation_for_destructive: true
+    backup_before_overwrite: true
+    redact_secrets: true
+    untrusted_data_wrapping: true
+
+  boot:
+    enabled: true
+    # Target duration of the staged boot animation (clamped to min/max).
+    target_seconds: 24
+    min_seconds: 20
+    max_seconds: 30
+    # Show the fastfetch-style system card after the animation.
+    fastfetch: true
+    # Environment switches understood by the boot module.
+    quick_env: VORTEX_BOOT_QUICK
+    seconds_env: VORTEX_BOOT_SECONDS
+    disable_env: VORTEX_BOOT_DISABLE
+
+  modes:
+    default: DEFAULT
+    docs: DOCS
+    math_lean: MATH-LEAN
+
+  status_line:
+    template: "[opencode • mode: {mode} • os: {os} • sec: STRICT • opt: LEAN]"

@@ -12,7 +12,7 @@ class AttachmentInfo(TypedDict, total=False):
     path: str
     mime_type: str
     size_bytes: int
-    kind: Literal["file", "image", "binary", "archive", "directory", "url"]
+    kind: Literal["file", "image", "binary", "archive", "directory", "url", "document"]
     preview: str
     base64_data: str | None
     metadata: dict[str, Any]

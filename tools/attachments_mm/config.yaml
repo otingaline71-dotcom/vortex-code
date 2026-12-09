@@ -9,7 +9,7 @@ tools:
         required: true
   attach_file:
     signature: "attach_file <path_or_url>"
-    docstring: "Attaches a file, binary, archive, directory, or URL into the current agent session and extracts metadata/preview."
+    docstring: "Attaches text/Markdown, PDF, Microsoft Office (DOCX/XLSX/PPTX), LibreOffice (ODT/ODS/ODP), RTF, images, binaries, archives, directories, or URLs. Extracts text previews without executing macros."
     arguments:
       - name: path_or_url
         type: string
@@ -17,5 +17,5 @@ tools:
         required: true
   list_attachments:
     signature: "list_attachments"
-    docstring: "Lists all currently attached files, images, binaries, and archives in the session."
+    docstring: "Lists attached text/Markdown, PDF, Office, LibreOffice, image, binary, archive, directory, and URL files in the session."
     arguments: []

@@ -22,6 +22,8 @@ from vortexcode.agent.problem_statement import (
     TextProblemStatement,
 )
 from vortexcode.environment.vortex_env import EnvironmentConfig, VortexEnv
+from vortexcode.formatting import clean_model_text, format_math_text
+from vortexcode.security import redact_secrets
 from vortexcode.types import AgentInfo, AgentRunResult, StepOutput, Trajectory
 
 console = Console(legacy_windows=False)
@@ -236,7 +238,7 @@ def _summarize_cli_action(thought: str, action: str) -> tuple[str, bool]:
     first = lines[0].strip() if lines else ""
     parts = first.split()
     cmd = parts[0].lower() if parts else ""
-    note = " ".join((thought or "").split()).strip()
+    note = " ".join(clean_model_text(thought or "").split()).strip()
 
     if cmd in _CODE_EDIT_CMDS:
         body_lines = max(0, len(lines) - 2) if lines and lines[-1].strip() in ("end_of_file", "end_of_edit", "EOF") else max(0, len(lines) - 1)
@@ -271,7 +273,7 @@ def _format_cli_observation(step: StepOutput) -> tuple[str, str]:
     open_f = str(step.state.get("open_file", "n/a"))
     first_act = (step.action or "").splitlines()[0].strip() if step.action else ""
     cmd = first_act.split()[0].lower() if first_act.split() else ""
-    thought = " ".join((step.thought or "").split()).strip()
+    thought = " ".join(clean_model_text(step.thought or "").split()).strip()
 
     # Syntax / linter error: show concise diagnostics ONLY (strip 100-line file window dump)
     if (
@@ -394,15 +396,41 @@ class RichConsoleAgentHook(AbstractAgentHook):
                 k in (step.observation or "") for k in ("✅ Файл `", "File updated successfully", "Insert applied.", "Created file `", "Successfully replaced", "Successfully wrote")
             ):
                 self._edited_paths.append(open_f)
-        note = " ".join((step.thought or "").split()).strip()
+        note = " ".join(clean_model_text(step.thought or "").split()).strip()
         if note and note != "(no discussion)" and note not in self._notes:
             self._notes.append(note)
 
         body, border = _format_cli_observation(step)
+        action_first = (step.action or "").splitlines()[0].strip() if step.action else ""
+        action_target = ""
+        if action_first:
+            quoted = re.search(r'"([^"]+)"', action_first)
+            if quoted:
+                action_target = quoted.group(1)
+            else:
+                parts = action_first.split()
+                if len(parts) >= 2 and parts[0].lower() in (
+                    "write_file",
+                    "create_file",
+                    "save_file",
+                    "edit",
+                    "insert",
+                    "make_docx",
+                    "write_docx",
+                    "open",
+                ):
+                    action_target = parts[1].strip("\"'")
+        target_source = action_target or open_f
+        target = (
+            Path(target_source).name
+            if target_source and target_source != "n/a"
+            else "workspace"
+        )
         console.print(
             Panel(
                 body,
-                title=f"[bold {border}]Результат ({step.execution_time}s) | {rich_escape(open_f or 'workspace')}[/bold {border}]",
+                title=f"[bold {border}]⚡ {step.execution_time}s · {rich_escape(target)}[/bold {border}]",
+                subtitle="[dim]Alt+E / /expand — детали[/dim]",
                 box=box.ROUNDED,
                 border_style=border,
                 padding=(0, 1),
@@ -412,7 +440,8 @@ class RichConsoleAgentHook(AbstractAgentHook):
     def on_run_done(self, *, trajectory: Trajectory, info: AgentInfo) -> None:
         self._stop_spinner()
         exit_st = info.get("exit_status")
-        sub = str(info.get("submission") or "").strip()
+        sub = clean_model_text(str(info.get("submission") or "")).strip()
+        sub = redact_secrets(format_math_text(sub))
         if self._edited_paths:
             if exit_st == "file_created" or not sub or sub.startswith("Файл:"):
                 return
@@ -460,12 +489,22 @@ def run_single_task(
     cfg_path = config_map.get(mode, CONFIG_DIR / "default.yaml")
     raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     agent_cfg = DefaultAgentConfig.model_validate(raw.get("agent", raw))
+    from vortexcode.agent.mode_prompts import apply_mode_overrides
+
+    apply_mode_overrides(agent_cfg, mode)
     agent_cfg.max_steps = max_steps
 
     if colab_url and hasattr(agent_cfg.model, "colab_url"):
         agent_cfg.model.colab_url = colab_url
     if model_name and hasattr(agent_cfg.model, "name"):
         agent_cfg.model.name = model_name
+    if not colab_url and not model_name:
+        try:
+            from vortexcode.model_center.integration import apply_registry_override
+
+            agent_cfg = apply_registry_override(agent_cfg)
+        except Exception:
+            pass
 
     env = VortexEnv(EnvironmentConfig(workspace_dir=workspace_dir, plugins=agent_cfg.plugins))
     env.start()

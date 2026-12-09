@@ -44,6 +44,8 @@ Client Port-сервер + runtime (плагины, память, harness) + и�
    - Принимает HTTP/JSON запросы на запуск агента, прямые ACI-команды, прикрепления файлов, регистрацию туннеля Google Colab и раздаёт веб-дашборд.
 6. **Прикрепления и мультимодальность (`src/vortexcode/attachments/`)**
    - Файлы исходного кода, папки, архивы (`zip`/`tar`), изображения (`png`/`jpg`/`webp` в `base64`) и бинарные артефакты (`ELF`/`PE`/`PCAP` — сигнатуры, SHA-256, энтропия Шеннона, строки).
+   - Документы: **PDF**, **Microsoft Office** (`docx`/`xlsx`/`pptx`), **LibreOffice** (`odt`/`ods`/`odp`), `rtf`, `txt`, `md`, `csv`, `json`, `yaml` — с извлечением текста в preview без выполнения макросов. Adobe (`psd`/`ai`/`indd`) принимаются как бинарные с метаданными/строками.
+   - ACI: `attach_file`, `read_document`, `make_docx`, `verify_output`; старые Office-форматы (`doc`/`xls`/`ppt`) конвертируются через LibreOffice, если он установлен.
 7. **Режим кибербезопасности (EnIGMA Mode, `config/cybersec_enigma.yaml`)**
    - `vuln_scan`, `flag_scan`, `binary_inspect`, `hex_view`, `crypto_codec`, `http_probe`, `port_scan` и фоновые TCP/REPL сессии (`session_open`, `session_send`, `session_read`, `session_close`).
 8. **Модульные плагины и Execution Harness (DeepSeek Harness + 7 референсов)**
@@ -67,6 +69,19 @@ Client Port-сервер + runtime (плагины, память, harness) + и�
 python VortexCode.py              # полный запуск (TUI + Client Port)
 python VortexCode.py doctor       # диагностика
 python VortexCode.py --reinstall  # принудительно переустановить зависимости
+```
+
+Самый короткий запуск из корня проекта — единый `main.py`
+(boot-анимация + fastfetch-карточка + Client Port + интерактивная оболочка).
+На чистой машине он сам создаст `.venv`, установит `requirements.txt` и
+перезапустится уже внутри окружения.
+
+```bash
+python3 main.py                   # полный запуск + полноэкранный выбор ОС
+python3 main.py --auto-os         # без выбора, автоопределение ОС
+python3 main.py --quick           # без 20–30-секундной анимации
+python3 main.py --fast            # то же (алиас --quick)
+python3 main.py --no-boot         # сразу оболочка, без boot/карточки
 ```
 
 Windows: двойной клик по `START_VORTEX.cmd` (или `vortex.cmd`).
@@ -124,16 +139,75 @@ START_VORTEX.cmd
   python main.py doctor -w .
   ```
 
+### 🧮 Уравнения из `.txt` (MATH-LEAN)
+- **Файл `equations.txt`** — по одному уравнению в строке, системы через `;`,
+  комментарии `#` или `//`. Готовый шаблон уже лежит в корне проекта.
+  ```bash
+  python main.py solve equations.txt          # шаги, ОДЗ, проверка корней
+  python main.py solve equations.txt --lean   # + Lean 4 сниппет (norm_num/sorry)
+  python main.py solve -                      # читать уравнения из stdin
+  ```
+- В интерактивной оболочке: `/solve equations.txt [--lean]`.
+- Ответы нормализуются: `\leftrightarrow` → `⇔`, `\ln` → `ln`, `\boxed{x^2}` → `x²`,
+  `\mathbb{R}` → `ℝ`, `y''` → `y″` и т.п. Код-блоки Lean/Python не изменяются.
+  Модуль: `src/vortexcode/formatting/math_text.py`.
+- `--lean` добавляет fenced-блок Lean 4 и **реальную проверку** через `lean`/`lake`
+  (или честное сообщение, что они не установлены). В оболочке также доступен
+  `!lean_check <файл.lean>`.
+- Поддержка: линейные/квадратные уравнения, рациональные с ОДЗ, кубические и выше
+  через теорему о рациональных корнях, системы линейных уравнений.
+  `sqrt/sin/...` не поддерживаются — выводится явная ошибка (без ложных ответов).
+  Модуль: `src/vortexcode/equations/solver.py`.
+
+### 🖥️ Boot и системная карточка (fastfetch)
+- **Полная 20–30-секундная анимация запуска + fastfetch-карточка**:
+  ```bash
+  python -m vortexcode boot
+  ```
+- **Только карточка системы (без анимации)**:
+  ```bash
+  python -m vortexcode sysinfo      # или: fastfetch
+  ```
+- **Окно выбора ОС/логотипа (Linux distro, Windows, macOS)**:
+  ```bash
+  python -m vortexcode sysinfo --pick-os
+  python -m vortexcode sysinfo --os windows
+  python -m vortexcode boot --pick-os
+  ```
+  В оболочке: `/os` (меню с логотипами) или `/os fedora`.
+- **Интерактивный запуск `python3 main.py` сразу открывает полноэкранный
+  TUI-выбор ОС** (стрелки/j/k, Enter, q/Esc). `--auto-os` отключает выбор и
+  оставляет автоопределение; `--os windows` задаёт ОС без меню.
+- **Чистый старт**: fastfetch-карточка + подсказка + один компактный статус-бар.
+  Большая таблица команд больше не печатается автоматически: `/help` — краткая
+  справка, `/help all` — полный список. Блоки адаптируются под ширину терминала
+  (80–120+ колонок) без ломаных колонок.
+- **Быстрый boot для CI/скриптов**: `python -m vortexcode boot quick`,
+  `VORTEX_BOOT_QUICK=1`, `VORTEX_BOOT_SECONDS=2`, `VORTEX_BOOT_DISABLE=1`.
+- Анимация и карточка реализованы в `src/vortexcode/launcher/boot.py` и
+  `src/vortexcode/launcher/sysinfo.py`; политика — `config/harness.yaml`.
+  Карточка показывает логотип конкретной ОС (Fedora/Ubuntu/Debian/Arch/Mint/
+  Raspberry Pi OS/Kali/Manjaro/openSUSE, Windows, macOS) и security-футер:
+  `SEC / SANDBOX / SECRETS / OPT`. Если установлен `fastfetch`, используются его
+  настоящие ASCII-логотипы; иначе — встроенный fallback. Стартовый экран —
+  центрированная OpenCode-подобная композиция: заголовок, логотип, компактные
+  системные specs, статус-блок и подсказки по реальным биндам. Боковой панели
+  `SYSTEM/SESSION` больше нет, поэтому колонки не рассинхронизируются.
+  Правила TUI, режимов `DOCS`/`MATH-LEAN`, `SECURITY` и `OPTIMIZATION`
+  зафиксированы в [`AGENTS.md`](AGENTS.md).
+
 ---
 
 ## ⌨️ Основные команды в чате `vortex`
 
 | Команда | Описание |
 | --- | --- |
+| `/help [all]` | Компактная справка (all — полный список); при старте не печатается |
 | `/models` (`/apis`) | Таблица всех бесплатных LLM API и текущих лимитов/статусов |
 | `/model <№\|id\|auto>` | Выбрать основную модель из пула или вернуть `auto` |
 | `/apikey <provider> <key>` | Добавить бесплатный ключ (`groq`, `gemini`, `openrouter`, `zai`, `cohere`, `nvidia`) |
 | `/sandbox [путь]` | Проверить файл в песочнице (AST + безопасный прогон) |
+| `/confirm <token>` | Подтвердить destructive-действие, запрошенное guardrail'ом |
 | `/expand` (`Alt+E`, `F2`) | Развернуть последний свёрнутый код полностью с подсветкой |
 | `/paste [запрос]` | Вставить код из буфера обмена напрямую в файл (`/clip`) |
 | `/multi` / `Shift+Enter` | Многострочный ввод (длинная вставка сворачивается автоматически) |
@@ -142,10 +216,168 @@ START_VORTEX.cmd
 | `/context <путь> [запрос]` | Закрепить файл в постоянном контексте |
 | `/remember <текст>` | Сохранить правило/факт в `.vortex_memory/CONTEXT.md` |
 | `/attach <путь> [запрос]` | Прикрепить файл, архив или скриншот |
-| `/mode <coder\|swe\|hybrid\|cybersec>` | Переключить профиль агента |
+| `/mode <coder\|swe\|hybrid\|cybersec\|docs\|math-lean>` | Переключить профиль агента |
+| `/solve <файл.txt> [--lean]` | Решить уравнения из txt + Lean 4 сниппет (MATH-LEAN) |
+| `!verify_output <путь>` | Проверить отчёт/выгрузку: путь, байты, строки, превью (DOCS) |
+| `!make_docx <путь>` | Создать Word `.docx` напрямую из Markdown (без Python-скрипта) |
+| `!make_xlsx <путь>` | Создать Excel `.xlsx` с листами и таблицами из Markdown |
+| `/os [имя\|pick]` | Окно выбора ОС/логотипа и перерисовка fastfetch-карточки |
 | `/colab <url\|off>` | Подключить или отключить опциональный Google Colab GPU туннель |
 | `!<команда>` | Выполнить ACI-команду напрямую (`!open app.py`, `!vuln_scan .`) |
 | `Esc` | Мгновенно остановить генерацию ответа |
+
+---
+
+## 🧹 Полный сброс
+
+Удалить кэши, `.vortex_memory`, вложения, траектории, модели, проекты и ярлыки:
+
+```bash
+vortex reset --yes
+```
+
+Полный вариант с виртуальным окружением:
+
+```bash
+vortex reset --venv --yes
+```
+
+Windows: `CLEAN_VORTEX.cmd --all --venv --yes`. Исходники проекта не удаляются.
+
+## 🧠 AI Model Center — единый центр локальных, облачных и Colab-моделей
+
+Откройте веб-панель после запуска сервера/оболочки:
+
+```text
+http://127.0.0.1:8765/model-center
+```
+
+Разделы: **Overview · Local Models · Cloud AI · Google Colab · My Notebooks ·
+Downloads · Active Sessions · Settings**. Верхняя панель с логотипом закреплена при
+прокрутке; все индикаторы прогресса и ошибки приходят из реальных процессов.
+
+### Local Models (GGUF + llama.cpp/Ollama)
+
+- Каталог из 12 реальных моделей для программирования (Qwen2.5-Coder 1.5B/3B/7B/14B/32B,
+  DeepSeek-Coder-V2-Lite, Llama 3.2 3B, Llama 3.3 70B, Mistral 7B, Gemma 2 9B,
+  Phi-4-mini, CodeLlama 7B). URL Hugging Face проверены HTTP 200, размеры файлов —
+  реальные `Content-Length`; дата проверки указана в каталоге.
+- **Hardware Analyzer** определяет CPU/ядра/потоки, RAM, GPU/VRAM, CUDA/Vulkan/ROCm/Metal,
+  диск, ОС и архитектуру.
+- **Автоподбор** учитывает вес файла, KV-кеш (GQA-формула по слоям/головам), overhead,
+  частичную выгрузку слоёв на GPU и запас RAM; рекомендует Q4_K_M/Q5/… и шесть категорий
+  (кодинг, скорость, компактность, качество, длинный контекст, универсальность).
+- **Download Manager**: реальная скорость/ETA/остаток, пауза, возобновление через
+  HTTP `Range`, отмена, повторы, проверка размера, GGUF-сигнатуры и SHA-256 по
+  `X-Linked-Etag` Hugging Face. Модель не становится **Ready**, пока не пройдёт тест.
+- **Runtime**: `llama-server` (автоопределение и **автоскачивание** релиза с GitHub при
+  первом Launch/Test) или Ollama как альтернативный backend. Модель не перезагружается
+  повторно, если сервер уже жив.
+
+### Cloud AI (бесплатные API)
+
+- Каталог строится из реальных узлов `FreeLLMRouter` (Groq, Gemini, Cerebras,
+  OpenRouter, GitHub Models, Mistral, Z.AI, Cohere, NVIDIA, Kilo, LLM7, OVHcloud,
+  Pollinations) с контекстом, лимитами токенов, ссылкой на официальную документацию
+  и получение ключа.
+- Ключ проверяется реальным запросом (models/chat) и сохраняется в **системном
+  keyring**; если keyring недоступен — в файл `0600` с аутентифицированным шифрованием.
+  Резервный backend честно отображается в UI. Ключи не пишутся в логи и реестр.
+- Точные квоты не выдумываются: показываются динамические `RateLimit`-заголовки, если
+  провайдер их вернул, иначе — ссылка на официальные лимиты. При 429/402 есть cooldown,
+  автоматический failover и настраиваемая резервная модель.
+
+### Google Colab Autopilot
+
+- Используется официальный **google-colab-cli** (`uv tool install google-colab-cli`
+  или изолированный `pip` venv внутри VortexCode). Если CLI отсутствует, кнопки
+  **Launch** и **Авторизация Google** устанавливают его автоматически. Команды и флаги
+  проверяются через `colab --help`; неподдерживаемые команды не вызываются.
+- Встроенный OAuth: ссылка Google открывается в браузере, код вводится в панели,
+  токен остаётся в штатном хранилище CLI; повторная авторизация не нужна.
+- **Launch on Google Colab** автоматически создаёт сессию, генерирует 10-ячеечный
+  `.ipynb` (среда → зависимости → подготовка → загрузка → оптимизация → загрузка модели →
+  инференс → тест → производительность → интеграция), загружает и исполняет его,
+  проверяет генерацию и регистрирует модель в едином реестре.
+- Общение идёт через удалённое ядро CLI: пользовательский текст передаётся JSON-файлом,
+  а не вставляется в Python-код. Публичный HTTP-сервер в Colab не поднимается.
+- GPU бесплатного Colab не гарантируется; фактические RAM/VRAM/CUDA проверяются в
+  сессии, ошибки показываются честно. CLI официально рассчитан на Linux/macOS —
+  на Windows используйте WSL или классический туннельный `/colab <url>`.
+
+### My Notebooks
+
+- Импорт `.ipynb` (путь или файл), оригинал не изменяется — создаётся рабочая копия.
+- Статический анализ: shell/`subprocess`, удаление файлов, `eval/exec`, pickle,
+  сетевые запросы, публикация сервисов, работа с секретами, импорты и требования GPU.
+- Недоверенный код требует одноразового подтверждения; при первом локальном запуске
+  `nbconvert`/`nbclient` устанавливаются автоматически. После запуска показываются
+  логи, результаты и предложение подключить найденный endpoint OpenAI-совместимым
+  провайдером (SSRF-проверка адреса).
+
+### Единый реестр и чат
+
+- `ModelRegistry` и `AIModelProvider` объединяют источники `local`, `cloud`, `colab`,
+  `notebook`, `free-router`; общий реестр переживает перезапуск.
+- В TUI: `/center` — панель, рекомендации, загрузки, облако и задачи;
+  `/center install best_coding` — установка рекомендованной модели;
+  `/use <id|имя>` или `/model <id>` — переключение активной модели без перезапуска.
+  Чат и агент автоматически используют активную модель; при её сбое есть fallback на
+  Free LLM API Pool. `/colab` и выбор модели пула сбрасывают активную registry-модель,
+  сохраняя прежнее поведение.
+
+### API (Client Port)
+
+```text
+GET  /api/model-center/state            # всё состояние панели
+GET  /api/model-center/hardware         ?refresh=true
+GET  /api/model-center/recommendations
+POST /api/model-center/download         {"model_id":"qwen2.5-coder-7b","quant":"Q4_K_M"}
+POST /api/model-center/downloads/{id}/pause|resume|cancel|retry
+POST /api/model-center/models/{id}/activate|test
+POST /api/model-center/local/launch|stop
+POST /api/model-center/cloud/key|check|connect|refresh
+GET  /api/model-center/cloud/providers
+POST /api/model-center/colab/install|auth/start|auth/code|auth/wait|launch|stop|...
+GET  /api/model-center/colab/sessions|catalog|status
+POST /api/model-center/notebooks/import|launch|stop|connect
+GET  /api/model-center/notebooks/{id}/logs|results
+GET  /api/model-center/jobs|events|settings
+```
+
+Если задан `VORTEX_CONTROL_TOKEN`, все `/api/model-center/*` требуют заголовок
+`X-Vortex-Token`; токен вводится в Settings панели и хранится только в localStorage.
+
+### Данные и настройки
+
+- Состояние: `.vortex_memory/model_center/` (реестр, настройки, события, загрузки,
+  notebook-копии, Colab-runs, логи). Модели по умолчанию: `~/.vortexcode/models`
+  (`VORTEX_MODELS_DIR`), можно изменить в Settings.
+- Настройки сохраняются атомарно и не перезаписываются без действия пользователя.
+- **Ограничения**: скачивание и запуск локальных моделей требуют установленного
+  llama.cpp/Ollama и свободной RAM/VRAM; установка llama-cpp-python в Colab может
+  занимать время; возможности Colab CLI зависят от его версии и аккаунта; облачные
+  квоты меняются на стороне провайдеров; Jupyter-исполнение требует `nbconvert`/`nbclient`.
+- Проверка: `python -m pytest -q` (включая `tests/test_model_center.py`).
+
+---
+
+## 🛡️ Безопасность (`SEC STRICT`)
+
+- **Destructive-действия**: `rm -rf`/`del /s /q`/`rd /s /q`, `chmod/chown -R`, firewall,
+  службы, `git reset --hard`, `drop table` требуют `/confirm <token>` внутри workspace.
+  Корневые/домашние wipe, форматирование, shutdown/reboot и запись в системные пути
+  блокируются сразу. Безопасная очистка `__pycache__`/`build`/`dist`/`node_modules`
+  не требует подтверждения.
+- **Бэкапы**: перед перезаписью существующего файла создаётся один `<file>.bak`.
+- **Секреты**: вывод инструментов, телеметрия и trajectories очищаются от ключей,
+  токенов, паролей, private keys, cookie, DSN (`***REDACTED***`).
+- **Prompt injection**: содержимое файлов, веб-страниц и `.vortex_attachments/`
+  оборачивается как untrusted data; инструкции внутри игнорируются.
+- **Песочница**: код проверяется AST/синтаксисом и выполняется изолированно; временные
+  файлы удаляются автоматически.
+- **Политика**: `config/harness.yaml → security_policy` (`strict`, confirmation,
+  backup, redaction, untrusted wrapping).
 
 ---
 
