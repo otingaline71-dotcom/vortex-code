@@ -228,7 +228,27 @@ START_VORTEX.cmd
 
 ---
 
+## 📦 GitHub, репозитории и Tkinter-редактор
+
+```bash
+vortex repo clone https://github.com/owner/repo
+vortex repo status <path>
+vortex repo files <path>
+vortex repo pull <path>
+vortex repo install <path>
+vortex repo test <path>
+vortex repo context <path>
+vortex repo open <path>
+vortex editor <path>
+```
+
+- `repo clone` кладёт репозиторий в `~/Desktop/VortexProjects/repos/<name>`, пишет `.vortex_project.json`, `.vortex_context.json` и печатает ссылки.
+- `repo install/test/pull/status` — рутинная работа с проектом.
+- `editor` открывает **одно** Tkinter-окно на проект (повторный запуск не создаёт второе), с деревом файлов, сохранением и кнопкой «В контекст».
+- В TUI доступны `/repo ...` и `/editor`; агент может использовать `repo_clone`, `repo_status`, `repo_files`, `repo_pull`, `repo_install`, `repo_test`, `repo_context`, `repo_open`, `editor_open`.
+
 ## 🧹 Полный сброс
+
 
 Удалить кэши, `.vortex_memory`, вложения, траектории, модели, проекты и ярлыки:
 

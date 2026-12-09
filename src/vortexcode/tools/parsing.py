@@ -237,6 +237,8 @@ class ThoughtActionParser(AbstractParseFunction, BaseModel):
             "web_search", "web_read", "gh_issue", "gh_search", "reach_doctor",
             "delegate", "orchestrate", "list_roles", "project_scan", "project_setup",
             "router_status", "router_refresh", "router_strategy",
+            "repo_clone", "repo_status", "repo_files", "repo_pull", "repo_install",
+            "repo_test", "repo_context", "repo_open", "editor_open",
         }
 
         def _is_discussion_gap(blk: str) -> bool:

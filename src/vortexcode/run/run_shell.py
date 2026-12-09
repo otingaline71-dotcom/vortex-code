@@ -1691,6 +1691,8 @@ def _help_categories(full: bool = False) -> list[tuple[str, list[tuple[str, str]
         ("/model check <id>", "Проверить одну модель"),
         ("/apikey <prov> <key>", "Добавить ключ провайдера"),
         ("/provider [add|list|test|connect]", "Свой OpenAI-compatible провайдер и модель"),
+        ("/repo clone|status|test|editor", "GitHub: клон, контекст, тесты, Tkinter-редактор"),
+        ("/editor [папка]", "Одно окно кода (Tkinter) + файлы в контекст"),
         ("/colab <url>", "Подключить внешний Colab/Ollama туннель"),
         ("/colab login", "OAuth-авторизация Google в терминале"),
     ]
@@ -2488,6 +2490,118 @@ def run_interactive_shell(
                         console.print("[dim]Изображение будет передано модели, если она поддерживает vision; иначе будет доступно как вложение.[/dim]")
                 except Exception as exc:
                     console.print(f"[bold red]Ошибка вложения:[/bold red] {rich_escape(str(exc))}")
+                continue
+
+            if low == "/repo" or low.startswith("/repo "):
+                from vortexcode.repos.service import (
+                    clone_repo,
+                    install_dependencies,
+                    open_folder,
+                    pull_repo,
+                    repo_status,
+                    run_tests,
+                    scan_context,
+                )
+
+                parts_r = user_in.split(None, 2)
+                act = parts_r[1].lower() if len(parts_r) > 1 else "help"
+                arg = parts_r[2].strip() if len(parts_r) > 2 else ""
+                try:
+                    if act == "clone":
+                        url = arg.split()[0] if arg else ""
+                        name = arg.split()[1] if len(arg.split()) > 1 else None
+                        if not url:
+                            console.print("[yellow]Использование: /repo clone https://github.com/owner/repo [папка][/yellow]")
+                            continue
+                        with console.status("[cyan]Клонирую GitHub-репозиторий…[/cyan]", spinner="dots"):
+                            info = clone_repo(url, name=name)
+                            context = scan_context(info.path)
+                        pinned = 0
+                        for rel in context["files"][:40]:
+                            try:
+                                runtime.env.memory.pin_file(Path(info.path) / str(rel))
+                                pinned += 1
+                            except Exception:
+                                pass
+                        runtime.env.cwd = Path(info.path)
+                        console.print(
+                            Panel(
+                                f"[bold green]✅ {rich_escape(info.name)}[/bold green]\n"
+                                f"Путь: [link={info.file_url}]{rich_escape(info.path)}[/link]\n"
+                                f"Ветка: {rich_escape(info.branch or '—')} · файлов: {len(info.files)}\n"
+                                f"В контекст добавлено: {pinned}\n"
+                                f"Дальше: /repo open · /repo editor · /repo test · /repo install",
+                                title="📦 GitHub репозиторий",
+                                border_style="bright_green",
+                            )
+                        )
+                    elif act == "editor":
+                        from vortexcode.desktop.editor import launch_editor
+
+                        base = Path(arg).expanduser() if arg else Path(runtime.env.cwd)
+                        proc = launch_editor(base)
+                        if proc is None:
+                            console.print("[yellow]Окно редактора уже открыто для этой папки.[/yellow]")
+                        else:
+                            scan_context(base)
+                            try:
+                                for rel in repo_status(base).files[:30]:
+                                    runtime.env.memory.pin_file(base / rel)
+                            except Exception:
+                                pass
+                            console.print(f"[bold green]🖥 Tkinter-редактор запущен:[/bold green] {rich_escape(str(base))}")
+                        continue
+                    if not arg:
+                        console.print("[yellow]/repo clone <url> | status <path> | pull <path> | files <path> | install <path> | test <path> | context <path> | open <path> | editor <path>[/yellow]")
+                        continue
+                    path_r = Path(arg).expanduser()
+                    if act == "status":
+                        info = repo_status(path_r)
+                        console.print(f"[bold]{rich_escape(info.name)}[/bold] · branch {rich_escape(info.branch or '—')} · files {len(info.files)}")
+                    elif act == "files":
+                        for rel in repo_status(path_r).files[:200]:
+                            console.print(f"  {rich_escape(rel)}")
+                    elif act == "pull":
+                        console.print(Panel(rich_escape(pull_repo(path_r)), title="git pull", border_style="green"))
+                    elif act == "install":
+                        with console.status("[cyan]Устанавливаю зависимости…[/cyan]", spinner="dots"):
+                            console.print(rich_escape(install_dependencies(path_r)))
+                    elif act == "test":
+                        with console.status("[cyan]Запускаю тесты…[/cyan]", spinner="dots"):
+                            console.print(Panel(rich_escape(run_tests(path_r)), title="repo test", border_style="cyan"))
+                    elif act == "context":
+                        ctx = scan_context(path_r)
+                        for rel in ctx["files"][:30]:
+                            try:
+                                runtime.env.memory.pin_file(path_r / str(rel))
+                            except Exception:
+                                pass
+                        console.print(f"[bold green]✅ В контекст: {len(ctx['files'])} файлов[/bold green]")
+                    elif act == "open":
+                        console.print("Открыто." if open_folder(path_r) else "Не удалось открыть папку.")
+                    else:
+                        console.print("[yellow]Неизвестная команда /repo. /repo — помощь.[/yellow]")
+                except Exception as exc:
+                    console.print(f"[bold red]Ошибка repo:[/bold red] {rich_escape(str(exc))}")
+                continue
+
+            if low == "/editor" or low.startswith("/editor "):
+                from vortexcode.desktop.editor import launch_editor
+                from vortexcode.repos.service import repo_status, scan_context
+
+                arg_e = user_in[len("/editor"):].strip()
+                base = Path(arg_e).expanduser() if arg_e else (Path(runtime.env.open_file).parent if runtime.env.open_file else Path(runtime.env.cwd))
+                proc = launch_editor(base)
+                if proc is None:
+                    console.print("[yellow]Окно редактора уже открыто для этой папки.[/yellow]")
+                else:
+                    try:
+                        scan_context(base)
+                        for rel in repo_status(base).files[:30]:
+                            runtime.env.memory.pin_file(base / rel)
+                    except Exception:
+                        pass
+                    console.print(f"[bold green]🖥 Единственное Tkinter-окно запущено:[/bold green] {rich_escape(str(base))}")
                 continue
 
             if low == "/provider" or low.startswith("/provider ") or low == "/providers":

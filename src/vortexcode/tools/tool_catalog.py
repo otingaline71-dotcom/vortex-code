@@ -66,6 +66,16 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec("cd", "Файлы", 'cd "<dir>"', "Сменить рабочую директорию."),
     ToolSpec("attach_file", "Файлы", 'attach_file "<path|url>"', "Прикрепить файл/URL к контексту."),
     ToolSpec("list_attachments", "Файлы", "list_attachments", "Список прикреплённых файлов."),
+    # --- GitHub / IDE ---
+    ToolSpec("repo_clone", "GitHub", 'repo_clone "https://github.com/owner/repo" [name]', "Клонировать GitHub-репозиторий в проект и добавить файлы в контекст."),
+    ToolSpec("repo_status", "GitHub", 'repo_status "<path>"', "Статус git-репозитория."),
+    ToolSpec("repo_files", "GitHub", 'repo_files "<path>"', "Список файлов репозитория."),
+    ToolSpec("repo_pull", "GitHub", 'repo_pull "<path>"', "git pull --ff-only."),
+    ToolSpec("repo_install", "GitHub", 'repo_install "<path>"', "Установить зависимости проекта."),
+    ToolSpec("repo_test", "GitHub", 'repo_test "<path>"', "Запустить тесты проекта."),
+    ToolSpec("repo_context", "GitHub", 'repo_context "<path>"', "Добавить файлы проекта в контекст."),
+    ToolSpec("repo_open", "GitHub", 'repo_open "<path>"', "Открыть папку проекта в файловом менеджере."),
+    ToolSpec("editor_open", "GitHub", 'editor_open "<path>"', "Открыть единственное окно Tkinter-редактора."),
     # --- Verification ---
     ToolSpec("sandbox_test", "Проверка", 'sandbox_test ["<file>"]', "Песочница: AST + прогон теста."),
     ToolSpec("verify_output", "Проверка", 'verify_output "<file>"', "Проверить, что файл создан и не пуст."),

@@ -15,6 +15,8 @@ TOOL_COMMANDS = {
     "session_close", "web_search", "web_read", "web_check", "web_download",
     "vuln_scan", "flag_scan", "binary_inspect", "crypto_codec", "http_probe", "port_scan",
     "inherit_apply", "inherit_subclass", "inherit_repair", "delegate", "orchestrate",
+    "repo_clone", "repo_status", "repo_files", "repo_pull", "repo_install",
+    "repo_test", "repo_context", "repo_open", "editor_open",
 }
 
 _SERVICE_EXACT = re.compile(r"^\s*(?:DISCUSSION|THOUGHT|OBSERVATION|КОММЕНТАРИЙ|COMMENT)\s*:?\s*$", re.IGNORECASE)

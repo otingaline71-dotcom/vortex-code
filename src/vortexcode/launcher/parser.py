@@ -19,7 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default="shell",
         help="Режим выполнения: shell (по умолчанию), server, run, verify, setup, doctor, "
-        "boot, sysinfo, fastfetch, solve, clean, reset, plugins, или любая команда плагина "
+        "boot, sysinfo, fastfetch, solve, clean, reset, repo, editor, plugins, или любая команда плагина "
         "(см. `vortex plugins list`)",
     )
     parser.add_argument("-p", "--prompt", type=str, default="", help="Task or problem statement for 'run' mode")

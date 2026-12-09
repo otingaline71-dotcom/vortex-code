@@ -1516,6 +1516,59 @@ class VortexEnv:
                 return "Error: Please specify a valid file or open one first."
             return self._handle_search_file(args[0], target_file)
 
+        # GitHub / IDE workflow
+        if cmd in ("repo_clone", "repo_status", "repo_files", "repo_pull", "repo_install", "repo_test", "repo_context", "repo_open", "editor_open"):
+            from vortexcode.desktop.editor import launch_editor
+            from vortexcode.repos import service as repo_service
+
+            if not args:
+                return f"Usage: {cmd} <path_or_url>"
+            target = args[0]
+            try:
+                if cmd == "repo_clone":
+                    name = args[1] if len(args) > 1 else None
+                    info = repo_service.clone_repo(target, name=name)
+                    ctx = repo_service.scan_context(info.path)
+                    self.cwd = Path(info.path)
+                    for rel in ctx["files"][:40]:
+                        try:
+                            self.memory.pin_file(Path(info.path) / str(rel))
+                        except Exception:
+                            pass
+                    return (
+                        f"✅ Репозиторий склонирован: {info.path}\n"
+                        f"Ветка: {info.branch or '—'} · файлов: {len(info.files)}\n"
+                        f"Контекст: {len(ctx['files'])} файлов. Рабочая папка переключена."
+                    )
+                path = Path(target).expanduser()
+                if cmd == "repo_status":
+                    info = repo_service.repo_status(path)
+                    return f"{info.name} · branch {info.branch or '—'} · files {len(info.files)}\n{info.path}"
+                if cmd == "repo_files":
+                    return "\n".join(repo_service.repo_status(path).files[:200])
+                if cmd == "repo_pull":
+                    return repo_service.pull_repo(path)
+                if cmd == "repo_install":
+                    return repo_service.install_dependencies(path)
+                if cmd == "repo_test":
+                    return repo_service.run_tests(path)
+                if cmd == "repo_context":
+                    ctx = repo_service.scan_context(path)
+                    for rel in ctx["files"][:40]:
+                        try:
+                            self.memory.pin_file(path / str(rel))
+                        except Exception:
+                            pass
+                    return f"✅ В контекст добавлено {len(ctx['files'])} файлов."
+                if cmd == "repo_open":
+                    return "Открыто." if repo_service.open_folder(path) else "Не удалось открыть папку."
+                if cmd == "editor_open":
+                    proc = launch_editor(path)
+                    return "Единственное окно Tkinter-редактора запущено." if proc else "Окно редактора для этой папки уже открыто."
+            except Exception as exc:
+                return f"Ошибка {cmd}: {exc}"
+            return f"Неизвестная repo-команда: {cmd}"
+
         # 4. Multimodal & Attachment ACI commands
         if cmd == "view_image":
             if not args:

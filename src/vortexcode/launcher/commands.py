@@ -274,3 +274,93 @@ def cmd_clean(argv: list[str], full_reset: bool = False) -> int:
     else:
         print(f"Освобождено: {report.total_bytes / 1024**2:.1f} МБ. Удалено элементов: {len(report.removed)}.")
     return 0
+
+
+def cmd_editor(argv: list[str]) -> int:
+    from pathlib import Path
+
+    from vortexcode.desktop.editor import run_editor
+
+    if not argv:
+        print("Использование: vortex editor <папка> [файл]")
+        return 2
+    return run_editor(Path(argv[0]).expanduser(), argv[1] if len(argv) > 1 else None)
+
+
+def cmd_repo(argv: list[str]) -> int:
+    from pathlib import Path
+
+    from vortexcode.desktop.editor import launch_editor
+    from vortexcode.repos.service import (
+        clone_repo,
+        install_dependencies,
+        open_folder,
+        pull_repo,
+        repo_status,
+        run_tests,
+        scan_context,
+    )
+
+    action = (argv[0] if argv else "list").lower()
+    args = argv[1:]
+    branch = ""
+    if "--branch" in args:
+        try:
+            branch = args[args.index("--branch") + 1]
+        except (ValueError, IndexError):
+            branch = ""
+        args = [a for i, a in enumerate(args) if a != "--branch" and (i == 0 or args[i - 1] != "--branch")]
+    flags = {a for a in args if a.startswith("--")}
+    positional = [a for a in args if not a.startswith("--")]
+    try:
+        if action == "clone":
+            if not positional:
+                print("Использование: vortex repo clone https://github.com/owner/repo [папка]")
+                return 2
+            name = positional[1] if len(positional) > 1 else None
+            info = clone_repo(positional[0], name=name or None, branch=branch or None)
+            context = scan_context(info.path)
+            print(f"✅ Клонирован: {info.name}")
+            print(f"   Путь: {info.path}")
+            print(f"   Ветка: {info.branch or '—'} · файлов: {len(info.files)}")
+            print(f"   Контекст: {len(context['files'])} файлов → {Path(info.path) / '.vortex_context.json'}")
+            if "--open" in flags:
+                open_folder(info.path)
+            if "--editor" in flags:
+                proc = launch_editor(info.path)
+                print("   Редактор: запущен" if proc else "   Редактор уже открыт")
+            return 0
+        if not positional:
+            print("Использование: vortex repo <status|pull|files|install|test|context|open|editor> <папка>")
+            return 2
+        path = positional[0]
+        if action == "status":
+            info = repo_status(path)
+            print(f"📦 {info.name} · ветка {info.branch or '—'} · файлов {len(info.files)}")
+            print(f"   {info.path}")
+        elif action == "files":
+            info = repo_status(path)
+            for item in info.files[:200]:
+                print(item)
+            print(f"Всего: {len(info.files)}")
+        elif action == "pull":
+            print(pull_repo(path))
+        elif action == "install":
+            print(install_dependencies(path))
+        elif action == "test":
+            print(run_tests(path))
+        elif action == "context":
+            context = scan_context(path)
+            print(f"✅ Контекст обновлён: {len(context['files'])} файлов")
+        elif action == "open":
+            print("Открыто." if open_folder(path) else "Не удалось открыть папку.")
+        elif action == "editor":
+            proc = launch_editor(path)
+            print("Редактор запущен." if proc else "Окно редактора уже открыто.")
+        else:
+            print("Команды: clone|status|files|pull|install|test|context|open|editor")
+            return 2
+        return 0
+    except Exception as exc:
+        print(f"❌ {exc}")
+        return 1
