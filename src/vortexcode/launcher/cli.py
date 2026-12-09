@@ -21,6 +21,7 @@ from .commands import (
     cmd_solve,
     cmd_clean,
     cmd_editor,
+    cmd_model,
     cmd_repo,
     cmd_update,
     cmd_verify,
@@ -49,6 +50,7 @@ _BUILTIN_COMMANDS = {
     "wipe",
     "repo",
     "editor",
+    "model",
 }
 
 
@@ -126,6 +128,8 @@ def main() -> None:
         sys.exit(cmd_nlp(extras))
     elif args.command == "clean":
         sys.exit(cmd_clean(extras))
+    elif args.command == "model":
+        sys.exit(cmd_model(extras))
     elif args.command == "repo":
         sys.exit(cmd_repo(extras))
     elif args.command == "editor":

@@ -744,6 +744,15 @@ class TestCenterAndApi(_ServerMixin, unittest.TestCase):
             activated = requests.post(f"{base}/models/{quote('cloud:fake', safe='')}/activate", timeout=30)
             self.assertEqual(activated.status_code, 200, activated.text)
             self.assertEqual(activated.json()["active_model_id"], "cloud:fake")
+            selectable = requests.get(f"{base}/models/selectable", timeout=30)
+            self.assertEqual(selectable.status_code, 200, selectable.text)
+            self.assertTrue(any(m["id"] == "cloud:fake" for m in selectable.json()["models"]))
+            current = requests.get(f"{base}/models/current", timeout=30)
+            self.assertEqual(current.json()["active_model_id"], "cloud:fake")
+            selected = requests.post(f"{base}/models/select", json={"model_id": "free-router:auto"}, timeout=30)
+            self.assertEqual(selected.status_code, 200, selected.text)
+            self.assertEqual(selected.json()["active_model_id"], "free-router:auto")
+            requests.post(f"{base}/models/select", json={"model_id": "cloud:fake"}, timeout=30)
         finally:
             server.should_exit = True
             thread.join(timeout=5)

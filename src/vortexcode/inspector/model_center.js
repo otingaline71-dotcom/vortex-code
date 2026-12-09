@@ -162,6 +162,7 @@
   function renderHeader() {
     const state = ui.state;
     const active = state.active_model || (state.registry && state.registry.summary && state.registry.summary.active_model) || null;
+    renderModelPicker(active);
     const modelPill = $("#active-model-pill");
     modelPill.textContent = active ? `Model: ${active.name}` : "Model: —";
     modelPill.title = active ? `${active.source} · ${active.provider || ""} · ${active.status}` : "Модель не выбрана";
@@ -190,6 +191,22 @@
     $$(".nav-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === ui.view));
     $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${ui.view}`));
     if (ui.authTimer) updateAuthModalFromState();
+  }
+
+  function renderModelPicker(active) {
+    const select = $("#model-picker");
+    if (!select) return;
+    const models = (ui.state?.registry?.models || []);
+    const signature = models.map((m) => `${m.id}:${m.status}:${m.name}`).join("|") + `#${active?.id || ""}`;
+    if (select.dataset.signature === signature) return;
+    select.dataset.signature = signature;
+    const current = active?.id || "";
+    select.innerHTML = `<option value="">Модель…</option>` + models.map((m) => {
+      const ready = ["ready", "running"].includes(m.status);
+      const label = `${m.name} · ${m.source}${ready ? "" : ` (${statusLabel(m.status)})`}`;
+      return `<option value="${esc(m.id)}" ${m.id === current ? "selected" : ""}>${esc(label)}</option>`;
+    }).join("");
+    select.value = current;
   }
 
   function viewTitle(view) {
@@ -1230,6 +1247,18 @@
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && ui.modalOpen) closeModal();
+  });
+  $("#model-picker").addEventListener("change", async (event) => {
+    const modelId = event.target.value;
+    if (!modelId) return;
+    try {
+      const result = await api("/models/select", { method: "POST", body: { model_id: modelId } });
+      toast(`Активная модель: ${result.model?.name || modelId}`, "ok");
+      await loadState();
+    } catch (err) {
+      toast(err.message, "err", 9000);
+      event.target.value = ui.state?.active_model?.id || "";
+    }
   });
   $("#settings-jump").addEventListener("click", () => setView("settings"));
   $("#notifications-pill").addEventListener("click", () => {

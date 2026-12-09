@@ -364,3 +364,59 @@ def cmd_repo(argv: list[str]) -> int:
     except Exception as exc:
         print(f"❌ {exc}")
         return 1
+
+
+def cmd_model(argv: list[str]) -> int:
+    """List/select the active model from the unified registry (CLI)."""
+    from vortexcode.model_center import get_center
+
+    as_json = "--json" in argv
+    clean = [a for a in argv if a != "--json"]
+    action = clean[0].lower() if clean else "list"
+    center = get_center()
+    models = center.registry.list()
+    active = center.registry.active_model_id
+    if action in ("list", "ls"):
+        if as_json:
+            import json
+
+            print(json.dumps({"active_model_id": active, "models": [m.public_dict() for m in models]}, ensure_ascii=False, indent=2))
+            return 0
+        if not models:
+            print("Реестр пуст. Добавь модель: vortex model --help")
+            return 0
+        print(f"{'#':<3} {'ID':<34} {'STATUS':<10} {'CTX':>7}  NAME")
+        for index, model in enumerate(models, start=1):
+            mark = "*" if model.id == active else " "
+            print(f"{mark}{index:<2} {model.id:<34} {model.status:<10} {model.context_window:>7}  {model.name}")
+        print("\nВыбрать: vortex model select <номер|id>")
+        return 0
+    if action in ("current", "active"):
+        model = center.registry.get_active()
+        if as_json:
+            import json
+
+            print(json.dumps(model.public_dict() if model else {}, ensure_ascii=False, indent=2))
+        else:
+            print(model.id + " " + model.name if model else "Модель не выбрана.")
+        return 0
+    if action in ("select", "use", "set"):
+        if len(clean) < 2:
+            print("Использование: vortex model select <номер|id|имя>")
+            return 2
+        target = " ".join(clean[1:]).strip()
+        if target.isdigit():
+            index = int(target)
+            if index < 1 or index > len(models):
+                print("Номер модели вне диапазона.")
+                return 2
+            target = models[index - 1].id
+        try:
+            result = center.set_active_model(target)
+        except Exception as exc:
+            print(f"❌ {exc}")
+            return 1
+        print(f"✅ Активная модель: {result['model']['name']} ({result['model']['id']})")
+        return 0
+    print("Команды: vortex model [list|current|select <номер|id>] [--json]")
+    return 2

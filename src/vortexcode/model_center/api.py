@@ -61,6 +61,10 @@ class CustomProviderRequest(BaseModel):
     max_tokens: int = 4096
 
 
+class ModelSelectRequest(BaseModel):
+    model_id: str
+
+
 class ColabLaunchRequest(BaseModel):
     model_id: str
     quant: str | None = None
@@ -195,6 +199,38 @@ def create_model_center_router(center: AIModelCenter | None = None) -> APIRouter
     @router.get("/registry")
     def registry() -> dict[str, Any]:
         return _safe(lambda: {"summary": c().registry.summary(), "models": c().registry_models()})
+
+    @router.get("/models/selectable")
+    def selectable_models() -> dict[str, Any]:
+        def build() -> dict[str, Any]:
+            center = c()
+            active = center.registry.active_model_id
+            models = []
+            for model in center.registry.list():
+                public = model.public_dict()
+                public["selectable"] = model.status in ("ready", "running")
+                public["active"] = model.id == active
+                models.append(public)
+            current = center.registry.get_active()
+            return {
+                "active_model_id": active,
+                "current": current.public_dict() if current else None,
+                "models": models,
+            }
+
+        return _safe(build)
+
+    @router.get("/models/current")
+    def current_model() -> dict[str, Any]:
+        def build() -> dict[str, Any]:
+            model = c().registry.get_active()
+            return {"active_model_id": model.id if model else "", "model": model.public_dict() if model else None}
+
+        return _safe(build)
+
+    @router.post("/models/select")
+    def select_model(req: ModelSelectRequest) -> dict[str, Any]:
+        return _safe(lambda: c().set_active_model(req.model_id))
 
     @router.post("/models/{model_id:path}/activate")
     def activate(model_id: str) -> dict[str, Any]:

@@ -228,6 +228,30 @@ START_VORTEX.cmd
 
 ---
 
+## 🎛 Выбор модели: CLI, API и сайт
+
+CLI:
+
+```bash
+vortex model list
+vortex model select 2
+vortex model select custom:f8c9e060
+vortex model current
+vortex model list --json
+```
+
+API (Client Port):
+
+```text
+GET  /api/model-center/models/selectable
+GET  /api/model-center/models/current
+POST /api/model-center/models/select   {"model_id":"..."}
+```
+
+В веб-панели `http://127.0.0.1:8765/model-center` в верхней панели есть выпадающий
+список моделей; выбор сразу активирует модель для чата/агента. В TUI — `/mp` или
+`/use <id>`.
+
 ## 📦 GitHub, репозитории и Tkinter-редактор
 
 ```bash

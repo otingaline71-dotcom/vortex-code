@@ -509,3 +509,16 @@ label.check input { width: auto; }
   animation: blink 0.8s steps(1) infinite;
 }
 @keyframes blink { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
+
+.model-picker {
+  width: auto;
+  max-width: 260px;
+  padding: 5px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.10);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 999px;
+}
+.model-picker option { background: #131a27; color: #e6edf7; }
