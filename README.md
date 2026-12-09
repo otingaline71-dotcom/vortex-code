@@ -287,6 +287,19 @@ Downloads · Active Sessions · Settings**. Верхняя панель с ло�
   провайдер их вернул, иначе — ссылка на официальные лимиты. При 429/402 есть cooldown,
   автоматический failover и настраиваемая резервная модель.
 
+### Свой провайдер и лучшая модель
+
+В **Cloud AI** есть форма «Добавить провайдера» (и команда `/provider add` в TUI):
+
+- OpenRouter — Claude / GPT / Gemini / DeepSeek и другие модели через один ключ;
+- DeepSeek (официальный API, пресет `deepseek-chat`);
+- OpenAI, локальный Ollama, LM Studio и любой другой OpenAI-compatible endpoint.
+
+Укажи `Base URL`, ID модели, ключ (хранится в keyring/защищённом файле) и контекст.
+После `Test` нажми `Connect` — модель появится в реестре, в `/mp` и станет активной.
+Внутренние credentials самого ассистента не выдаются; используется твой собственный
+ключ провайдера (OpenRouter/DeepSeek/OpenAI и т.п.).
+
 ### Google Colab Autopilot
 
 - Используется официальный **google-colab-cli** (`uv tool install google-colab-cli`

@@ -18,6 +18,7 @@ from . import paths
 from .catalog import LOCAL_MODEL_CATALOG, get_model
 from .colab import ColabManager
 from .compatibility import choose_quant, estimate_compatibility, recommend_models
+from .custom_providers import CustomProviderManager
 from .downloader import DownloadManager, DownloadTask
 from .hardware import HardwareAnalyzer, HardwareProfile
 from .local_runtime import LocalRuntimeManager, RuntimeErrorVortex
@@ -107,6 +108,7 @@ class AIModelCenter:
         self.key_manager = key_manager or APIKeyManager()
         self.key_manager.apply_to_environment()
         self.cloud = cloud or CloudProviderManager(key_manager=self.key_manager)
+        self.custom_providers_mgr = CustomProviderManager(self.key_manager)
         self.downloader = downloader or DownloadManager(
             models_dir=self.models_dir,
             on_complete=self._download_completed,
@@ -123,6 +125,7 @@ class AIModelCenter:
         self._auth_process: Any | None = None
         self.registry.reset_runtime_states()
         self._ensure_builtin_free_router()
+        self._sync_custom_providers()
         self._sync_existing_models()
         self.add_event("system", "AI Model Center инициализирован.", "info")
 
@@ -143,6 +146,54 @@ class AIModelCenter:
                 config={"auto": True},
             )
         )
+
+    def _sync_custom_providers(self) -> None:
+        for provider in self.custom_providers_mgr.as_registered_models():
+            existing = self.registry.get(provider.id)
+            if existing is None:
+                self.registry.add(provider)
+
+    def custom_providers(self) -> list[dict[str, Any]]:
+        return self.custom_providers_mgr.list()
+
+    def add_custom_provider(self, name: str, base_url: str, model: str, api_key: str = "", context_window: int = 32768, max_tokens: int = 4096) -> dict[str, Any]:
+        provider = self.custom_providers_mgr.add(name, base_url, model, api_key, context_window, max_tokens)
+        registered = self.custom_providers_mgr.to_registered(provider)
+        self.registry.upsert(registered)
+        self.add_event("cloud", f"Добавлен провайдер {provider.name} / {provider.model}.", "info")
+        return {"ok": True, "provider": provider.to_dict(), "model_id": registered.id}
+
+    def remove_custom_provider(self, provider_id: str) -> dict[str, Any]:
+        removed = self.custom_providers_mgr.remove(provider_id)
+        self.registry.remove(f"custom:{provider_id}")
+        return {"ok": removed}
+
+    def test_custom_provider(self, provider_id: str) -> dict[str, Any]:
+        result = self.custom_providers_mgr.test(provider_id)
+        model_id = f"custom:{provider_id}"
+        model = self.registry.get(model_id)
+        if model is not None:
+            ok = bool(result.get("ok"))
+            self.registry.update_status(
+                model_id,
+                "ready" if ok else ("installed" if result.get("scope") == "key" else "error"),
+                availability="available" if ok else "unavailable",
+                error="" if ok else str(result.get("error") or "Тест не пройден."),
+                last_test=result,
+            )
+        return result
+
+    def connect_custom_provider(self, provider_id: str) -> dict[str, Any]:
+        provider = self.custom_providers_mgr.get(provider_id)
+        if provider is None:
+            raise ValueError("Провайдер не найден.")
+        registered = self.custom_providers_mgr.to_registered(provider)
+        self.registry.upsert(registered)
+        result = self.test_custom_provider(provider_id)
+        if not result.get("ok"):
+            raise RuntimeError(str(result.get("error") or "Проверка провайдера не прошла."))
+        self.set_active_model(registered.id)
+        return {"ok": True, "model": registered.public_dict(), "test": result, "active": True}
 
     def _sync_existing_models(self) -> None:
         for task in self.downloader.list_tasks():
@@ -1209,6 +1260,7 @@ class AIModelCenter:
             },
             "cloud": {
                 "providers": self.cloud_providers(),
+                "custom_providers": self.custom_providers(),
                 "quota": self.cloud.quota_state(),
             },
             "colab": self.colab_status(check_auth=False),

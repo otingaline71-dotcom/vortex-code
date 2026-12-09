@@ -1690,6 +1690,7 @@ def _help_categories(full: bool = False) -> list[tuple[str, list[tuple[str, str]
         ("/model unlock", "Вернуть авто-failover"),
         ("/model check <id>", "Проверить одну модель"),
         ("/apikey <prov> <key>", "Добавить ключ провайдера"),
+        ("/provider [add|list|test|connect]", "Свой OpenAI-compatible провайдер и модель"),
         ("/colab <url>", "Подключить внешний Colab/Ollama туннель"),
         ("/colab login", "OAuth-авторизация Google в терминале"),
     ]
@@ -2487,6 +2488,73 @@ def run_interactive_shell(
                         console.print("[dim]Изображение будет передано модели, если она поддерживает vision; иначе будет доступно как вложение.[/dim]")
                 except Exception as exc:
                     console.print(f"[bold red]Ошибка вложения:[/bold red] {rich_escape(str(exc))}")
+                continue
+
+            if low == "/provider" or low.startswith("/provider ") or low == "/providers":
+                from vortexcode.model_center import get_center
+
+                center = get_center()
+                parts_p = user_in.split(None, 2)
+                action = parts_p[1].lower() if len(parts_p) > 1 else "list"
+                arg_p = parts_p[2].strip() if len(parts_p) > 2 else ""
+                if action in ("list", "ls"):
+                    rows = center.custom_providers()
+                    table = Table(title="🔌 Свои провайдеры (OpenAI-compatible)", border_style="bright_cyan")
+                    table.add_column("ID"); table.add_column("Название"); table.add_column("Модель"); table.add_column("URL")
+                    table.add_column("Ключ", justify="center"); table.add_column("Статус")
+                    for row in rows:
+                        table.add_row(row["id"], row["name"], row["model"], row["endpoint"], "✅" if row["has_key"] else "—", row["status"])
+                    console.print(table)
+                    console.print("[dim]/provider add — добавить; /provider connect <id>; /provider test <id>; /provider remove <id>[/dim]")
+                    continue
+                if action == "add":
+                    try:
+                        name = console.input("[cyan]Название провайдера: [/cyan]").strip()
+                        base_url = console.input("[cyan]Base URL (например https://openrouter.ai/api/v1): [/cyan]").strip()
+                        model = console.input("[cyan]ID модели: [/cyan]").strip()
+                        import getpass as _getpass
+
+                        key = _getpass.getpass("API-ключ (Enter, если не нужен): ").strip()
+                        ctx_raw = console.input("[dim]Context window [32768]: [/dim]").strip()
+                        ctx = int(ctx_raw) if ctx_raw.isdigit() else 32768
+                        result = center.add_custom_provider(name, base_url, model, key, ctx, 4096)
+                        pid = result["provider"]["id"]
+                        console.print(f"[bold green]✅ Провайдер добавлен:[/bold green] {pid}")
+                        with console.status("[cyan]Проверяю провайдера…[/cyan]", spinner="dots"):
+                            test = center.test_custom_provider(pid)
+                        console.print(
+                            f"[bold green]✅ Работает[/bold green] {test.get('latency_ms', '?')} мс"
+                            if test.get("ok")
+                            else f"[bold red]Тест не прошёл:[/bold red] {rich_escape(str(test.get('error') or ''))}"
+                        )
+                        if test.get("ok"):
+                            console.print(f"[dim]Подключить: /provider connect {pid} · или /use custom:{pid}[/dim]")
+                    except Exception as exc:
+                        console.print(f"[bold red]Ошибка добавления провайдера:[/bold red] {rich_escape(str(exc))}")
+                    continue
+                if action in ("test", "connect", "remove", "rm", "delete"):
+                    if not arg_p:
+                        console.print("[yellow]Укажи ID провайдера: /provider list[/yellow]")
+                        continue
+                    try:
+                        if action == "test":
+                            with console.status("[cyan]Проверяю провайдера…[/cyan]", spinner="dots"):
+                                res = center.test_custom_provider(arg_p)
+                            console.print(
+                                f"[bold green]✅ Доступен:[/bold green] {res.get('latency_ms', '?')} мс"
+                                if res.get("ok")
+                                else f"[bold red]❌ {rich_escape(str(res.get('error') or 'Ошибка'))}[/bold red]"
+                            )
+                        elif action == "connect":
+                            res = center.connect_custom_provider(arg_p)
+                            console.print(f"[bold green]✅ Подключено и активировано:[/bold green] {rich_escape(res['model']['name'])}")
+                        else:
+                            res = center.remove_custom_provider(arg_p)
+                            console.print("[bold green]🗑 Провайдер удалён.[/bold green]" if res.get("ok") else "[yellow]Провайдер не найден.[/yellow]")
+                    except Exception as exc:
+                        console.print(f"[bold red]Ошибка:[/bold red] {rich_escape(str(exc))}")
+                    continue
+                console.print("[yellow]/provider list | add | test <id> | connect <id> | remove <id>[/yellow]")
                 continue
 
             if low == "/chat" or low.startswith(("/chat ", "/ask ")) or low.startswith("/чат "):

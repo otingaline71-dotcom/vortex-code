@@ -385,7 +385,20 @@
   function renderCloud() {
     const state = ui.state;
     const providers = (state.cloud && state.cloud.providers) || [];
+    const customProviders = (state.cloud && state.cloud.custom_providers) || [];
     const keyBackend = state.cloud?.key_backend || state.settings_meta?.key_backend || "—";
+    $("#custom-providers").innerHTML = customProviders.map((p) => `
+      <div class="list-item">
+        <div class="grow">
+          <div class="title">${esc(p.name)} · ${esc(p.model)}</div>
+          <div class="sub">${esc(p.endpoint)} · ctx ${esc(p.context_window)} · ${p.has_key ? `key ${esc(p.key_masked)}` : "без ключа"}</div>
+        </div>
+        <span class="tag ${p.status === "ready" ? "ok" : "warn"}">${esc(statusLabel(p.status))}</span>
+        <button class="btn small ghost" data-action="custom-test" data-id="${esc(p.id)}">Test</button>
+        <button class="btn small primary" data-action="custom-connect" data-id="${esc(p.id)}">Connect</button>
+        <button class="btn small danger" data-action="custom-delete" data-id="${esc(p.id)}">Delete</button>
+      </div>
+    `).join("") || `<div class="empty">Свои провайдеры пока не добавлены.</div>`;
     $("#key-backend-pill").textContent = `Key storage: ${keyBackend}`;
     $("#cloud-providers").innerHTML = providers.map((p) => {
       const statusClass = statusDot(p.status);
@@ -897,6 +910,28 @@
         catch (err) { toast(err.message, "err", 9000); }
         return;
       }
+      case "custom-test": {
+        try {
+          const result = await api(`/cloud/custom/${encodeURIComponent(id)}/test`, { method: "POST" });
+          toast(result.ok ? `Провайдер доступен: ${result.latency_ms || 0} мс` : (result.error || "Тест не прошёл."), result.ok ? "ok" : "err", 9000);
+          await loadState();
+        } catch (err) { toast(err.message, "err", 9000); }
+        return;
+      }
+      case "custom-connect": {
+        try {
+          const result = await api(`/cloud/custom/${encodeURIComponent(id)}/connect`, { method: "POST" });
+          toast(`Подключено и активировано: ${result.model?.name || id}`, "ok");
+          await loadState();
+        } catch (err) { toast(err.message, "err", 9000); }
+        return;
+      }
+      case "custom-delete": {
+        if (!confirm("Удалить этого провайдера и его ключ?")) return;
+        try { await api(`/cloud/custom/${encodeURIComponent(id)}`, { method: "DELETE" }); toast("Провайдер удалён.", "ok"); await loadState(); }
+        catch (err) { toast(err.message, "err"); }
+        return;
+      }
       case "refresh-cloud": {
         try { const result = await api("/cloud/refresh", { method: "POST" }); toast(`Каталог обновлён (+${result.added || 0}).`, "ok"); await loadState(); }
         catch (err) { toast(err.message, "err"); }
@@ -1210,6 +1245,42 @@
   $("#install-runtime").addEventListener("click", async () => {
     try { const result = await api("/runtime/install", { method: "POST" }); toast(`Установка llama.cpp: job ${result.job.id}`, "info"); await loadState(); }
     catch (err) { toast(err.message, "err", 9000); }
+  });
+  const CUSTOM_PRESETS = {
+    deepseek: { name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+    openrouter: { name: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "" },
+    openai: { name: "OpenAI", url: "https://api.openai.com/v1", model: "" },
+    ollama: { name: "Local Ollama", url: "http://127.0.0.1:11434/v1", model: "" },
+    lmstudio: { name: "Local LM Studio", url: "http://127.0.0.1:1234/v1", model: "" },
+  };
+  $("#custom-preset").addEventListener("change", (event) => {
+    const preset = CUSTOM_PRESETS[event.target.value];
+    if (!preset) return;
+    $("#custom-name").value = preset.name;
+    $("#custom-url").value = preset.url;
+    if (preset.model) $("#custom-model").value = preset.model;
+  });
+  $("#custom-add").addEventListener("click", async () => {
+    const body = {
+      name: $("#custom-name").value.trim(),
+      base_url: $("#custom-url").value.trim(),
+      model: $("#custom-model").value.trim(),
+      api_key: $("#custom-key").value,
+      context_window: Number($("#custom-context").value || 32768),
+      max_tokens: Number($("#custom-max").value || 4096),
+    };
+    if (!body.name || !body.base_url || !body.model) {
+      toast("Заполните название, Base URL и ID модели.", "warn");
+      return;
+    }
+    try {
+      const added = await api("/cloud/custom", { method: "POST", body });
+      toast("Провайдер добавлен. Проверяю подключение…", "info");
+      const test = await api(`/cloud/custom/${encodeURIComponent(added.provider.id)}/test`, { method: "POST" });
+      toast(test.ok ? "Провайдер работает." : (test.error || "Тест не прошёл."), test.ok ? "ok" : "err", 9000);
+      $("#custom-key").value = "";
+      await loadState();
+    } catch (err) { toast(err.message, "err", 10000); }
   });
   $("#cloud-refresh-catalog").addEventListener("click", async () => {
     try { const result = await api("/cloud/refresh", { method: "POST" }); toast(`Каталог обновлён (+${result.added || 0}).`, "ok"); await loadState(); }

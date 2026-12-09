@@ -52,6 +52,15 @@ class CloudConnectRequest(BaseModel):
     node_id: str
 
 
+class CustomProviderRequest(BaseModel):
+    name: str
+    base_url: str
+    model: str
+    api_key: str = ""
+    context_window: int = 32768
+    max_tokens: int = 4096
+
+
 class ColabLaunchRequest(BaseModel):
     model_id: str
     quant: str | None = None
@@ -241,6 +250,26 @@ def create_model_center_router(center: AIModelCenter | None = None) -> APIRouter
     @router.post("/cloud/refresh")
     def refresh_cloud() -> dict[str, Any]:
         return _safe(lambda: c().refresh_cloud_catalog())
+
+    @router.get("/cloud/custom")
+    def custom_providers() -> dict[str, Any]:
+        return _safe(lambda: {"providers": c().custom_providers()})
+
+    @router.post("/cloud/custom")
+    def add_custom_provider(req: CustomProviderRequest) -> dict[str, Any]:
+        return _safe(lambda: c().add_custom_provider(req.name, req.base_url, req.model, req.api_key, req.context_window, req.max_tokens))
+
+    @router.delete("/cloud/custom/{provider_id}")
+    def remove_custom_provider(provider_id: str) -> dict[str, Any]:
+        return _safe(lambda: c().remove_custom_provider(provider_id))
+
+    @router.post("/cloud/custom/{provider_id}/test")
+    def test_custom_provider(provider_id: str) -> dict[str, Any]:
+        return _safe(lambda: c().test_custom_provider(provider_id))
+
+    @router.post("/cloud/custom/{provider_id}/connect")
+    def connect_custom_provider(provider_id: str) -> dict[str, Any]:
+        return _safe(lambda: c().connect_custom_provider(provider_id))
 
     @router.get("/colab/status")
     def colab_status() -> dict[str, Any]:

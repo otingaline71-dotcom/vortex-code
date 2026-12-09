@@ -135,6 +135,53 @@
           <span class="pill" id="key-backend-pill">Key storage: —</span>
         </div>
       </div>
+      <div class="card">
+        <div class="card-title-row">
+          <h2>Добавить провайдера</h2>
+          <span class="muted small">Любая OpenAI-compatible модель, включая Claude/GPT/Gemini/DeepSeek через OpenRouter</span>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label for="custom-preset">Пресет</label>
+            <select id="custom-preset">
+              <option value="">Свой провайдер</option>
+              <option value="deepseek">DeepSeek (официальный API)</option>
+              <option value="openrouter">OpenRouter (Claude / GPT / Gemini / DeepSeek)</option>
+              <option value="openai">OpenAI</option>
+              <option value="ollama">Local Ollama</option>
+              <option value="lmstudio">Local LM Studio</option>
+            </select>
+          </div>
+          <div>
+            <label for="custom-name">Название</label>
+            <input id="custom-name" type="text" placeholder="OpenRouter / DeepSeek / Local" />
+          </div>
+          <div>
+            <label for="custom-url">Base URL</label>
+            <input id="custom-url" type="text" placeholder="https://openrouter.ai/api/v1" />
+          </div>
+          <div>
+            <label for="custom-model">ID модели</label>
+            <input id="custom-model" type="text" placeholder="например, модель из документации провайдера" />
+          </div>
+          <div>
+            <label for="custom-key">API-ключ (не сохраняется в открытом виде)</label>
+            <input id="custom-key" type="password" placeholder="ключ провайдера" autocomplete="off" />
+          </div>
+          <div>
+            <label for="custom-context">Context window</label>
+            <input id="custom-context" type="number" min="2048" step="1024" value="32768" />
+          </div>
+          <div>
+            <label for="custom-max">Max tokens</label>
+            <input id="custom-max" type="number" min="1" step="256" value="4096" />
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn primary" id="custom-add">Добавить и проверить</button>
+        </div>
+        <div class="compact-list" id="custom-providers" style="margin-top:12px"></div>
+      </div>
       <div class="provider-grid" id="cloud-providers"></div>
     </section>
 

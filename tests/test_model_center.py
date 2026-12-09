@@ -33,6 +33,7 @@ from vortexcode.model_center.colab import (
     save_notebook,
 )
 from vortexcode.model_center.compatibility import choose_quant, recommend_models
+from vortexcode.model_center.custom_providers import CustomProviderManager
 from vortexcode.model_center.downloader import DownloadManager, validate_download_url
 from vortexcode.model_center.hardware import GpuInfo, HardwareAnalyzer, HardwareProfile, analyze_hardware
 from vortexcode.model_center.local_runtime import LocalRuntimeManager
@@ -422,6 +423,42 @@ class TestProviders(_ServerMixin, unittest.TestCase):
         self.assertEqual(provider.source, "cloud")
         free = build_provider(RegisteredModel(id="free-router:auto", name="Free", source="free-router", model_name="auto"), key_manager=self.keys)
         self.assertEqual(free.source, "free-router")
+
+
+class TestCustomProviders(_ServerMixin, unittest.TestCase):
+    def test_add_test_and_build_provider(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        keys = APIKeyManager(SecureKeyStore(tmp / "secrets.json"))
+        manager = CustomProviderManager(keys, state_file=tmp / "custom.json")
+        server, port = self.start_server(_ChatHandler)
+        provider = manager.add(
+            "Fake Provider",
+            f"http://127.0.0.1:{port}/v1",
+            "fake",
+            "test-key-123",
+            context_window=16384,
+        )
+        self.assertTrue(provider.has_key)
+        self.assertEqual(provider.endpoint, f"http://127.0.0.1:{port}/v1/chat/completions")
+        test = manager.test(provider.id)
+        self.assertTrue(test["ok"], test)
+        rows = manager.list()
+        self.assertEqual(rows[0]["name"], "Fake Provider")
+        self.assertTrue(rows[0]["has_key"])
+        registered = manager.to_registered(provider)
+        built = build_provider(registered, key_manager=keys)
+        result = built.chat([{"role": "user", "content": "hi"}])
+        self.assertEqual(result.content, "OK")
+        self.assertTrue(manager.remove(provider.id))
+        self.assertFalse(manager.list())
+
+    def test_reject_bad_base_url(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        manager = CustomProviderManager(APIKeyManager(SecureKeyStore(tmp / "s.json")), state_file=tmp / "c.json")
+        with self.assertRaises(ValueError):
+            manager.add("bad", "ftp://example.com", "m")
+        with self.assertRaises(ValueError):
+            manager.add("bad", "http://example.com/v1", "m")
 
 
 class TestNotebooks(unittest.TestCase):
