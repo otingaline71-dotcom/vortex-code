@@ -123,6 +123,32 @@ class ActionParser(AbstractParseFunction, BaseModel):
         raise FormatError("First word in model response is not a valid command.")
 
 
+_INLINE_FENCE_COMMANDS = {
+    "write_file", "create_file", "save_file", "open", "edit", "insert", "str_replace_editor",
+    "make_docx", "write_docx", "make_xlsx", "make_pptx", "make_pdf", "make_csv",
+    "shell", "verify_output", "sandbox_test", "find_file", "filemap", "search_file",
+    "search_dir", "read_document", "pdf_text", "pdf_merge", "pdf_split", "office_convert",
+    "submit", "repo_clone", "repo_status", "repo_files", "repo_pull", "repo_install",
+    "repo_test", "repo_context", "repo_open", "editor_open",
+}
+
+
+def normalize_malformed_fences(message: str) -> str:
+    """Fix small-model output like ```make_docx "file.docx" (command on fence line)."""
+
+    text = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", message or "")
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        match = re.match(r"^```([A-Za-z_][\w-]*)\s+(.+)$", stripped)
+        if match and match.group(1).lower() in _INLINE_FENCE_COMMANDS:
+            lines.append("```")
+            lines.append(match.group(1) + " " + match.group(2).strip())
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
 class ThoughtActionParser(AbstractParseFunction, BaseModel):
     """
     Parses a thought/discussion followed by a single command block wrapped in triple backticks:
@@ -145,7 +171,7 @@ class ThoughtActionParser(AbstractParseFunction, BaseModel):
     type: Literal["thought_action"] = "thought_action"
 
     def __call__(self, model_response: dict[str, Any], commands: list[Command], strict: bool = False) -> tuple[str, str]:
-        message = (model_response.get("message") or "").strip()
+        message = normalize_malformed_fences((model_response.get("message") or "").strip())
         # Strip <think>...</think> blocks if present from Qwen3/DeepSeek reasoning models
         think_match = re.search(r"<think>(.*?)</think>", message, re.DOTALL)
         extracted_think = ""
