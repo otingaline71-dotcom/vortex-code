@@ -136,6 +136,7 @@ class DefaultAgentConfig(BaseModel):
     max_requeries: int = 3
     max_steps: int = 40
     max_consecutive_edits: int = 3
+    fail_fast: bool = False
     review_on_submit: bool = False
     type: Literal["default", "shell", "cyber"] = "default"
     role: str = "coordinator"
@@ -160,6 +161,7 @@ class DefaultAgent:
         max_requeries: int = 3,
         max_steps: int = 40,
         max_consecutive_edits: int = 3,
+        fail_fast: bool = False,
         mode: str = "hybrid",
         review_on_submit: bool = False,
         name: str = "vortex_main",
@@ -179,6 +181,7 @@ class DefaultAgent:
         self.max_requeries = max_requeries
         self.max_steps = max_steps
         self.max_consecutive_edits = max_consecutive_edits
+        self.fail_fast = fail_fast
         self.review_on_submit = review_on_submit
 
         self.env: VortexEnv | None = None
@@ -226,6 +229,7 @@ class DefaultAgent:
             max_requeries=cfg.max_requeries,
             max_steps=cfg.max_steps,
             max_consecutive_edits=getattr(cfg, "max_consecutive_edits", 3),
+            fail_fast=bool(getattr(cfg, "fail_fast", False)),
             review_on_submit=cfg.review_on_submit,
         )
 
@@ -1115,6 +1119,28 @@ class DefaultAgent:
         self._chook.on_action_started(step=step_output)
         step_output = self.execute_action(step_output)
         self._chook.on_action_executed(step=step_output)
+
+        if self.fail_fast and not step_output.done:
+            observation = step_output.observation or ""
+            low = observation.lower()
+            failed = (
+                step_output.exit_status in {
+                    "write_error_guard", "syntax_error_guard", "exit_format_error",
+                    "word_route_guard", "rolled_back", "docs_output_missing",
+                }
+                or "traceback (most recent call last)" in low
+                or "command not found" in low
+                or "no module named" in low
+                or low.lstrip().startswith("error:")
+                or "❌" in observation
+            )
+            if failed:
+                step_output.done = True
+                step_output.exit_status = "failed_fast"
+                step_output.submission = (
+                    "Остановлено после первой ошибки (fail-fast, экономия токенов):\n"
+                    + observation.strip()[:1200]
+                )
 
         # Format observation template
         template_vars = {

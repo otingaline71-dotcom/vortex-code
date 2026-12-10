@@ -1629,9 +1629,11 @@ def render_status_bar(runtime: Any, port: int, mode: str) -> None:
 
     ui_mode = getattr(runtime, "ui_mode", "build").upper()
     ui_style = "bold black on bright_magenta" if ui_mode == "PLAN" else "bold black on bright_green"
+    ff_badge = "FF" if getattr(runtime, "fail_fast", True) else "RETRY"
     primary = [
         ("⚡ VORTEX ", "bold bright_cyan"),
         (f" {ui_mode} ", ui_style),
+        (f" {ff_badge} ", "bold black on bright_yellow" if ff_badge == "FF" else "bold black on bright_white"),
         (f" {mode.upper()} ", "bold black on bright_cyan"),
         (os_label, "bright_white"),
         (model_label, "bright_green"),
@@ -1675,6 +1677,7 @@ def _help_categories(full: bool = False) -> list[tuple[str, list[tuple[str, str]
     models = [
         ("/center, /ai", "AI Model Center: модели, загрузки, облако, Colab, блокноты"),
         ("/chat <текст>", "Обычный чат с активной моделью без файловых действий"),
+        ("/failfast [on|off]", "Стоп после первой ошибки без повторных токенов"),
         ("/plan [задача]", "PLAN MODE: только план, без файлов и инструментов"),
         ("/build [задача]", "BUILD MODE: выполнение и работа с файлами"),
         ("/mp", "Model picker: выбрать модель из реестра"),
@@ -2125,6 +2128,7 @@ def run_interactive_shell(
         runtime = start_background_client_port(workspace_dir=workspace_dir, port=port)
     current_mode = initial_mode
     runtime.ui_mode = getattr(runtime, "ui_mode", "build")
+    runtime.fail_fast = getattr(runtime, "fail_fast", True)
     runtime.last_plan = getattr(runtime, "last_plan", "")
     _clear_terminal_for_clean_ui()
     pt_session, _ = _create_prompt_session(runtime)
@@ -2717,6 +2721,16 @@ def run_interactive_shell(
                         console.print(f"[bold red]Ошибка:[/bold red] {rich_escape(str(exc))}")
                     continue
                 console.print("[yellow]/provider list | add | test <id> | connect <id> | remove <id>[/yellow]")
+                continue
+
+            if low == "/failfast" or low.startswith(("/failfast ", "/oneshot")):
+                arg_ff = user_in.split(None, 1)[1].strip().lower() if len(user_in.split(None, 1)) > 1 else "on"
+                runtime.fail_fast = arg_ff not in ("off", "0", "false", "no", "выкл")
+                console.print(
+                    "[bold green]⚡ fail-fast ON:[/bold green] одна ошибка действия — стоп без повторных токенов."
+                    if runtime.fail_fast
+                    else "[bold yellow]fail-fast OFF:[/bold yellow] агент может повторять попытки."
+                )
                 continue
 
             if low == "/chat" or low.startswith(("/chat ", "/ask ")) or low.startswith("/чат "):
@@ -3468,6 +3482,9 @@ def run_interactive_shell(
             except Exception:
                 pass
         cfg = runtime.load_agent_config(current_mode)
+        if getattr(runtime, "fail_fast", True):
+            cfg.fail_fast = True
+            cfg.max_requeries = 0
         # Auto-route document/file-creation tasks to DOCS mode: this activates the
         # DOCS verification gate, so a refusal or a text-only answer without a real
         # created file is rejected and the model is pushed to actually use tools.
