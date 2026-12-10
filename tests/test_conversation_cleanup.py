@@ -129,6 +129,18 @@ class TestPlaceholderWriteGuard(unittest.TestCase):
             self.assertIn("отклонена", out)
             self.assertFalse((workspace / "script.py").exists())
 
+    def test_template_report_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            env = VortexEnv(EnvironmentConfig(workspace_dir=workspace))
+            env.start()
+            out = env.communicate(
+                'make_docx "report.docx"\n# Подробный отчёт\n## Общая информация о документе\n'
+                '- Формат: Microsoft Word\n- Сохраняется в папке «Загрузки»\nend_of_docx'
+            )
+            self.assertIn("Шаблонный отчёт отклонён", out)
+            self.assertFalse((workspace / "report.docx").exists())
+
     def test_real_code_is_written(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)

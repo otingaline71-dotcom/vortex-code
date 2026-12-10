@@ -425,6 +425,9 @@ GET  /api/model-center/jobs|events|settings
   notebook-копии, Colab-runs, логи). Модели по умолчанию: `~/.vortexcode/models`
   (`VORTEX_MODELS_DIR`), можно изменить в Settings.
 - Настройки сохраняются атомарно и не перезаписываются без действия пользователя.
+- **Уровень рассуждений**: `off/low/medium/high` в Settings веб-панели или `/thinking high` в TUI.
+  Для моделей o1/o3/o4/gpt-5/DeepSeek-reasoner отправляется `reasoning_effort`; для OpenRouter —
+  `reasoning.effort`; для остальных добавляется системная директива.
 - **Ограничения**: скачивание и запуск локальных моделей требуют установленного
   llama.cpp/Ollama и свободной RAM/VRAM; установка llama-cpp-python в Colab может
   занимать время; возможности Colab CLI зависят от его версии и аккаунта; облачные

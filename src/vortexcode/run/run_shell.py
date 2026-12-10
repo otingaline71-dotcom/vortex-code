@@ -1639,6 +1639,7 @@ def render_status_bar(runtime: Any, port: int, mode: str) -> None:
         (model_label, "bright_green"),
     ]
     secondary = [
+        (f"TH:{str(getattr(runtime, 'reasoning_level', 'medium')).upper()[:2]}", "bright_magenta"),
         (sandbox_text, sandbox_style),
         (f"chat:#{chat_num} {chat_title}", "bright_white"),
         (f"files:{files_count}", "cyan"),
@@ -1678,6 +1679,7 @@ def _help_categories(full: bool = False) -> list[tuple[str, list[tuple[str, str]
         ("/center, /ai", "AI Model Center: модели, загрузки, облако, Colab, блокноты"),
         ("/chat <текст>", "Обычный чат с активной моделью без файловых действий"),
         ("/failfast [on|off]", "Стоп после первой ошибки без повторных токенов"),
+        ("/thinking [off|low|medium|high]", "Уровень рассуждений модели"),
         ("/plan [задача]", "PLAN MODE: только план, без файлов и инструментов"),
         ("/build [задача]", "BUILD MODE: выполнение и работа с файлами"),
         ("/mp", "Model picker: выбрать модель из реестра"),
@@ -2129,6 +2131,12 @@ def run_interactive_shell(
     current_mode = initial_mode
     runtime.ui_mode = getattr(runtime, "ui_mode", "build")
     runtime.fail_fast = getattr(runtime, "fail_fast", True)
+    try:
+        from vortexcode.model_center import get_center
+
+        runtime.reasoning_level = get_center().settings_store.load().generation.reasoning_level
+    except Exception:
+        runtime.reasoning_level = "medium"
     runtime.last_plan = getattr(runtime, "last_plan", "")
     _clear_terminal_for_clean_ui()
     pt_session, _ = _create_prompt_session(runtime)
@@ -2721,6 +2729,20 @@ def run_interactive_shell(
                         console.print(f"[bold red]Ошибка:[/bold red] {rich_escape(str(exc))}")
                     continue
                 console.print("[yellow]/provider list | add | test <id> | connect <id> | remove <id>[/yellow]")
+                continue
+
+            if low == "/thinking" or low.startswith(("/thinking ", "/reasoning ", "/рассуждения ")):
+                from vortexcode.model_center import get_center
+
+                arg_th = user_in.split(None, 1)[1].strip().lower() if len(user_in.split(None, 1)) > 1 else ""
+                if arg_th not in ("off", "low", "medium", "high", "выкл", "низкий", "средний", "высокий"):
+                    console.print("[yellow]Уровни: /thinking off|low|medium|high[/yellow]")
+                    continue
+                aliases = {"выкл": "off", "низкий": "low", "средний": "medium", "высокий": "high"}
+                level = aliases.get(arg_th, arg_th)
+                get_center().settings_store.update({"generation": {"reasoning_level": level}})
+                runtime.reasoning_level = level
+                console.print(f"[bold green]🧠 Уровень рассуждений:[/bold green] {level.upper()}")
                 continue
 
             if low == "/failfast" or low.startswith(("/failfast ", "/oneshot")):

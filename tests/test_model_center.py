@@ -227,6 +227,20 @@ class TestSettingsAndRegistry(unittest.TestCase):
         self.assertEqual(updated.generation.temperature, 0.55)
         self.assertEqual(SettingsStore(self.tmp / "settings.json").load().preferred_quant, "Q5_K_M")
 
+    def test_reasoning_level_setting(self):
+        store = SettingsStore(self.tmp / "settings.json")
+        updated = store.update({"generation": {"reasoning_level": "high"}})
+        self.assertEqual(updated.generation.reasoning_level, "high")
+        self.assertEqual(SettingsStore(self.tmp / "settings.json").load().generation.reasoning_level, "high")
+        invalid = store.update({"generation": {"reasoning_level": "bogus"}})
+        self.assertEqual(invalid.generation.reasoning_level, "medium")
+
+    def test_reasoning_directive(self):
+        messages = [{"role": "system", "content": "base"}, {"role": "user", "content": "hi"}]
+        high = AIModelCenter._apply_reasoning_level(messages, "high")
+        self.assertIn("HIGH", high[0]["content"])
+        self.assertEqual(AIModelCenter._apply_reasoning_level(messages, "off"), messages)
+
     def test_registry_lifecycle(self):
         registry = ModelRegistry(self.tmp / "registry.json")
         model = RegisteredModel(id="local:demo:Q4_K_M", name="Demo", source="local", status="downloaded")

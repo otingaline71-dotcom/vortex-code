@@ -681,6 +681,7 @@
     $("#set-top-p").value = g.top_p ?? 0.9;
     $("#set-max-tokens").value = g.max_tokens ?? 2048;
     $("#set-num-ctx").value = g.num_ctx ?? 8192;
+    $("#set-reasoning").value = g.reasoning_level || "medium";
     $("#set-colab-device").value = s.colab_device || "auto";
     $("#set-colab-session").value = s.colab_session_name || "vortex";
     $("#set-colab-timeout").value = s.colab_timeout_seconds || 1800;
@@ -731,6 +732,7 @@
           top_p: Number($("#set-top-p").value || 0.9),
           max_tokens: Number($("#set-max-tokens").value || 2048),
           num_ctx: Number($("#set-num-ctx").value || 8192),
+          reasoning_level: $("#set-reasoning").value,
         },
       },
     };

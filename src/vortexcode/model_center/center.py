@@ -346,8 +346,10 @@ class AIModelCenter:
             "temperature": params.get("temperature", settings.generation.temperature),
             "top_p": params.get("top_p", settings.generation.top_p),
             "max_tokens": params.get("max_tokens", settings.generation.max_tokens),
+            "reasoning_level": params.get("reasoning_level", settings.generation.reasoning_level),
         }
         try:
+            messages = self._apply_reasoning_level(messages, call_params["reasoning_level"])
             messages = self._fit_messages(messages, model.context_window, int(call_params["max_tokens"]))
             result = provider.chat(messages, **call_params)
             return {
@@ -426,6 +428,25 @@ class AIModelCenter:
             self.add_event("colab", f"Colab-сессия {session or model.name} потеряна.", "warning")
 
     @staticmethod
+    def _apply_reasoning_level(messages: list[dict[str, Any]], level: str) -> list[dict[str, Any]]:
+        level = str(level or "medium").lower()
+        if level in ("off", "medium"):
+            return messages
+        if level == "low":
+            directive = "Reasoning effort: LOW. Answer briefly and directly; avoid long deliberation."
+        else:
+            directive = (
+                "Reasoning effort: HIGH. Think carefully, verify assumptions and steps, "
+                "but do not expose private chain-of-thought; return a checked, concrete result."
+            )
+        result = [dict(m) for m in messages]
+        for message in result:
+            if str(message.get("role")) == "system":
+                message["content"] = str(message.get("content", "")) + "\n\n" + directive
+                return result
+        return [{"role": "system", "content": directive}, *result]
+
+    @staticmethod
     def _estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
         total = 0
         for message in messages or []:
@@ -478,8 +499,10 @@ class AIModelCenter:
             "temperature": params.get("temperature", settings.generation.temperature),
             "top_p": params.get("top_p", settings.generation.top_p),
             "max_tokens": params.get("max_tokens", settings.generation.max_tokens),
+            "reasoning_level": params.get("reasoning_level", settings.generation.reasoning_level),
         }
         try:
+            messages = self._apply_reasoning_level(messages, call_params["reasoning_level"])
             messages = self._fit_messages(messages, model.context_window, int(call_params["max_tokens"]))
             yield from provider.stream_chat(messages, **call_params)
         except Exception as exc:
@@ -1179,6 +1202,9 @@ class AIModelCenter:
                 generation["max_tokens"] = max(1, min(32768, int(generation["max_tokens"])))
             if "num_ctx" in generation:
                 generation["num_ctx"] = max(512, min(262144, int(generation["num_ctx"])))
+            if "reasoning_level" in generation:
+                level = str(generation["reasoning_level"]).lower()
+                generation["reasoning_level"] = level if level in ("off", "low", "medium", "high") else "medium"
         settings = self.settings_store.update(patch)
         self.settings = settings
         new_models_dir = settings.resolve_models_dir()

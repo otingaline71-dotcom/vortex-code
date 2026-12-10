@@ -24,16 +24,21 @@ class GenerationSettings:
     max_tokens: int = 2048
     repeat_penalty: float = 1.1
     num_ctx: int = 8192
+    reasoning_level: str = "medium"
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> "GenerationSettings":
         raw = raw or {}
+        level = str(raw.get("reasoning_level", cls.reasoning_level)).lower()
+        if level not in ("off", "low", "medium", "high"):
+            level = "medium"
         return cls(
             temperature=float(raw.get("temperature", cls.temperature)),
             top_p=float(raw.get("top_p", cls.top_p)),
             max_tokens=int(raw.get("max_tokens", cls.max_tokens)),
             repeat_penalty=float(raw.get("repeat_penalty", cls.repeat_penalty)),
             num_ctx=int(raw.get("num_ctx", cls.num_ctx)),
+            reasoning_level=level,
         )
 
 

@@ -215,6 +215,17 @@ class OpenAICompatProvider(AIModelProvider):
         for key, api_key in mapping.items():
             if key in params and params[key] is not None:
                 payload[api_key] = params[key]
+        level = str(params.get("reasoning_level") or "").lower()
+        if level in ("low", "high"):
+            endpoint = (self.endpoint or "").lower()
+            model_low = str(self.model_name or "").lower()
+            if "openrouter.ai" in endpoint:
+                payload["reasoning"] = {"effort": level}
+            elif any(
+                marker in model_low
+                for marker in ("o1", "o3", "o4", "gpt-5", "deepseek-reasoner", "deepseek-r1", "reasoning")
+            ):
+                payload["reasoning_effort"] = level
         return payload
 
     def _raise_for_status(self, response: requests.Response, body: str) -> None:

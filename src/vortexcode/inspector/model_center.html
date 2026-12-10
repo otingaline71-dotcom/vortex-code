@@ -336,6 +336,14 @@
               <label>Max tokens<input id="set-max-tokens" type="number" min="1" max="32768" step="1" /></label>
               <label>Context (num_ctx)<input id="set-num-ctx" type="number" min="512" max="262144" step="512" /></label>
             </div>
+            <label>Уровень рассуждений (thinking)
+              <select id="set-reasoning">
+                <option value="off">Off — без рассуждений</option>
+                <option value="low">Low — кратко и быстро</option>
+                <option value="medium">Medium — баланс</option>
+                <option value="high">High — глубокий анализ</option>
+              </select>
+            </label>
             <label>Colab device
               <select id="set-colab-device"><option value="auto">Auto</option><option value="gpu">GPU (T4)</option><option value="cpu">CPU</option><option value="tpu">TPU</option></select>
             </label>
