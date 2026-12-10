@@ -276,15 +276,18 @@ def cmd_clean(argv: list[str], full_reset: bool = False) -> int:
     return 0
 
 
-def cmd_editor(argv: list[str]) -> int:
+def cmd_context(argv: list[str]) -> int:
+    """Open the single Tkinter window and copy opened files to Desktop/VortexContext."""
     from pathlib import Path
 
-    from vortexcode.desktop.editor import run_editor
+    from vortexcode.desktop.editor import context_root, run_editor
 
-    if not argv:
-        print("Использование: vortex editor <папка> [файл]")
-        return 2
-    return run_editor(Path(argv[0]).expanduser(), argv[1] if len(argv) > 1 else None)
+    path = Path(argv[0]).expanduser() if argv else Path.cwd()
+    file = argv[1] if len(argv) > 1 else None
+    code = run_editor(path, file)
+    if code == 0:
+        print(f"Контекст: {context_root() / path.name}")
+    return code
 
 
 def cmd_repo(argv: list[str]) -> int:
@@ -367,15 +370,67 @@ def cmd_repo(argv: list[str]) -> int:
 
 
 def cmd_model(argv: list[str]) -> int:
-    """List/select the active model from the unified registry (CLI)."""
+    """List/select models and manage providers from one CLI utility."""
     from vortexcode.model_center import get_center
 
     as_json = "--json" in argv
     clean = [a for a in argv if a != "--json"]
-    action = clean[0].lower() if clean else "list"
+    action = clean[0].lower() if clean else "menu"
     center = get_center()
     models = center.registry.list()
     active = center.registry.active_model_id
+
+    if action in ("provider", "providers", "add-provider", "provider-add"):
+        try:
+            name = input("Название провайдера: ").strip()
+            base_url = input("Base URL (https://... или http://127.0.0.1:...): ").strip()
+            model_id = input("ID модели: ").strip()
+            import getpass
+
+            key = getpass.getpass("API-ключ (Enter, если не нужен): ").strip()
+            ctx_raw = input("Context window [32768]: ").strip()
+            ctx = int(ctx_raw) if ctx_raw.isdigit() else 32768
+            result = center.add_custom_provider(name, base_url, model_id, key, ctx, 4096)
+            pid = result["provider"]["id"]
+            print(f"✅ Провайдер добавлен: {pid}")
+            test = center.test_custom_provider(pid)
+            print("✅ Работает" if test.get("ok") else f"❌ {test.get('error')}")
+            if test.get("ok"):
+                print(f"Активировать: vortex model select custom:{pid}")
+            return 0
+        except Exception as exc:
+            print(f"❌ {exc}")
+            return 1
+
+    if action in ("menu", "pick"):
+        if not models:
+            print("Реестр пуст. Добавь провайдера: vortex model provider")
+            return 0
+        print(f"{'#':<3} {'ID':<34} {'STATUS':<10} {'CTX':>7}  NAME")
+        for index, model in enumerate(models, start=1):
+            mark = "*" if model.id == active else " "
+            print(f"{mark}{index:<2} {model.id:<34} {model.status:<10} {model.context_window:>7}  {model.name}")
+        try:
+            choice = input("\nМодель (номер/id, Enter — отмена, p — добавить провайдера): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return 0
+        if not choice:
+            return 0
+        if choice.lower() in ("p", "provider", "провайдер"):
+            return cmd_model(["provider"])
+        if choice.isdigit():
+            index = int(choice)
+            if index < 1 or index > len(models):
+                print("Номер вне диапазона.")
+                return 2
+            choice = models[index - 1].id
+        try:
+            result = center.set_active_model(choice)
+            print(f"✅ Активная модель: {result['model']['name']} ({result['model']['id']})")
+            return 0
+        except Exception as exc:
+            print(f"❌ {exc}")
+            return 1
     if action in ("list", "ls"):
         if as_json:
             import json

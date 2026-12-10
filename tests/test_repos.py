@@ -13,7 +13,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from vortexcode.desktop.editor import _already_running, _lock_path
+from vortexcode.desktop.editor import _already_running, _lock_path, copy_to_context
 from vortexcode.repos.service import (
     detect_tests,
     repo_status,
@@ -61,6 +61,18 @@ class TestRepoService(unittest.TestCase):
         self.assertEqual(detect_tests(root), "pytest")
         (root / "package.json").write_text("{}", encoding="utf-8")
         self.assertEqual(detect_tests(root), "pytest")
+
+    def test_copy_to_context_folder(self) -> None:
+        os.environ["VORTEX_CONTEXT_DIR"] = str(self.tmp / "ctx")
+        self.addCleanup(os.environ.pop, "VORTEX_CONTEXT_DIR", None)
+        root = self.tmp / "proj"
+        root.mkdir()
+        source = root / "main.py"
+        source.write_text("print('hi')\n", encoding="utf-8")
+        destination = copy_to_context(root, [source])
+        self.assertTrue((destination / "main.py").is_file())
+        self.assertTrue((destination / "context.json").is_file())
+        self.assertTrue((destination / "FILES.md").is_file())
 
     def test_editor_lock_detection(self) -> None:
         root = self.tmp / "proj"

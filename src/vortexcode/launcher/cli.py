@@ -20,9 +20,8 @@ from .commands import (
     cmd_setup,
     cmd_solve,
     cmd_clean,
-    cmd_editor,
+    cmd_context,
     cmd_model,
-    cmd_repo,
     cmd_update,
     cmd_verify,
     run_builtin_command,
@@ -48,8 +47,7 @@ _BUILTIN_COMMANDS = {
     "clean",
     "reset",
     "wipe",
-    "repo",
-    "editor",
+    "context",
     "model",
 }
 
@@ -130,10 +128,8 @@ def main() -> None:
         sys.exit(cmd_clean(extras))
     elif args.command == "model":
         sys.exit(cmd_model(extras))
-    elif args.command == "repo":
-        sys.exit(cmd_repo(extras))
-    elif args.command == "editor":
-        sys.exit(cmd_editor(extras))
+    elif args.command == "context":
+        sys.exit(cmd_context(extras))
     elif args.command in ("reset", "wipe"):
         if "--yes" not in {a.lower() for a in extras}:
             print("VortexCode reset: это удалит состояние, модели и проекты.")

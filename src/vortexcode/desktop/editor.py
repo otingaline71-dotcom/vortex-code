@@ -33,6 +33,54 @@ def _list_files(root: Path) -> list[Path]:
     return sorted(rows)
 
 
+def context_root() -> Path:
+    env = os.environ.get("VORTEX_CONTEXT_DIR", "").strip()
+    if env:
+        root = Path(env).expanduser().resolve()
+    else:
+        desktop = Path.home() / "Рабочий стол"
+        if not desktop.is_dir():
+            desktop = Path.home() / "Desktop"
+        root = desktop / "VortexContext"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def copy_to_context(root: Path, files: list[Path]) -> Path:
+    """Copy opened files into the context folder and write a manifest."""
+    destination = context_root() / root.name
+    entries: list[dict[str, object]] = []
+    for path in files:
+        try:
+            rel = path.resolve().relative_to(root.resolve())
+        except (OSError, ValueError):
+            continue
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        target = destination / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(path, target)
+            entries.append({"path": str(rel), "bytes": path.stat().st_size})
+        except OSError:
+            continue
+    manifest = {
+        "project": root.name,
+        "source": str(root),
+        "files": entries,
+        "updated_at": time.time(),
+    }
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / "context.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    (destination / "FILES.md").write_text(
+        f"# Context: {root.name}\n\n" + "\n".join(f"- `{e['path']}`" for e in entries) + "\n",
+        encoding="utf-8",
+    )
+    return destination
+
+
 def _write_context(root: Path, files: list[Path]) -> Path:
     context = {
         "project": root.name,
@@ -42,6 +90,7 @@ def _write_context(root: Path, files: list[Path]) -> Path:
     }
     path = root / ".vortex_context.json"
     path.write_text(json.dumps(context, ensure_ascii=False, indent=2), encoding="utf-8")
+    copy_to_context(root, files)
     return path
 
 
@@ -143,8 +192,9 @@ def run_editor(path: str | Path, file: str | None = None) -> int:
 
     def add_context() -> None:
         opened.add(current["path"])
-        ctx = _write_context(root, sorted(opened))
-        status.set(f"В контекст: {len(opened)} файл(ов) → {ctx.name}")
+        _write_context(root, sorted(opened))
+        destination = context_root() / root.name
+        status.set(f"В контекст: {len(opened)} файл(ов) → {destination}")
 
     toolbar = tk.Frame(right)
     toolbar.pack(fill=tk.X, before=text)

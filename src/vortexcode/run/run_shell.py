@@ -1690,9 +1690,6 @@ def _help_categories(full: bool = False) -> list[tuple[str, list[tuple[str, str]
         ("/model unlock", "Вернуть авто-failover"),
         ("/model check <id>", "Проверить одну модель"),
         ("/apikey <prov> <key>", "Добавить ключ провайдера"),
-        ("/provider [add|list|test|connect]", "Свой OpenAI-compatible провайдер и модель"),
-        ("/repo clone|status|test|editor", "GitHub: клон, контекст, тесты, Tkinter-редактор"),
-        ("/editor [папка]", "Одно окно кода (Tkinter) + файлы в контекст"),
         ("/colab <url>", "Подключить внешний Colab/Ollama туннель"),
         ("/colab login", "OAuth-авторизация Google в терминале"),
     ]

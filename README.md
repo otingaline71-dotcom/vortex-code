@@ -252,24 +252,38 @@ POST /api/model-center/models/select   {"model_id":"..."}
 список моделей; выбор сразу активирует модель для чата/агента. В TUI — `/mp` или
 `/use <id>`.
 
-## 📦 GitHub, репозитории и Tkinter-редактор
+## 🧰 Две утилиты вместо длинного списка команд
+
+### 1. Контекст и окно кода
 
 ```bash
-vortex repo clone https://github.com/owner/repo
-vortex repo status <path>
-vortex repo files <path>
-vortex repo pull <path>
-vortex repo install <path>
-vortex repo test <path>
-vortex repo context <path>
-vortex repo open <path>
-vortex editor <path>
+vortex context [папка]
 ```
 
-- `repo clone` кладёт репозиторий в `~/Desktop/VortexProjects/repos/<name>`, пишет `.vortex_project.json`, `.vortex_context.json` и печатает ссылки.
-- `repo install/test/pull/status` — рутинная работа с проектом.
-- `editor` открывает **одно** Tkinter-окно на проект (повторный запуск не создаёт второе), с деревом файлов, сохранением и кнопкой «В контекст».
-- В TUI доступны `/repo ...` и `/editor`; агент может использовать `repo_clone`, `repo_status`, `repo_files`, `repo_pull`, `repo_install`, `repo_test`, `repo_context`, `repo_open`, `editor_open`.
+Открывает **одно** окно Tkinter. Открытые/сохранённые файлы копируются в:
+
+```text
+~/Рабочий стол/VortexContext/<проект>/
+  context.json
+  FILES.md
+  <копии файлов>
+```
+
+Повторный запуск не создаёт второе окно для той же папки.
+
+### 2. Модель и провайдер
+
+```bash
+vortex model
+vortex model list
+vortex model select 2
+vortex model current
+vortex model provider
+```
+
+`vortex model` — интерактивный выбор модели. `vortex model provider` добавляет
+OpenAI-compatible провайдера (OpenRouter/DeepSeek/OpenAI/локальный) и проверяет его.
+То же доступно на сайте Model Center.
 
 ## 🧹 Полный сброс
 
