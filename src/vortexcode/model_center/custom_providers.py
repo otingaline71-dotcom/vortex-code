@@ -151,6 +151,20 @@ class CustomProviderManager:
         with self._lock:
             return self._providers.get(provider_id)
 
+    def set_key(self, provider_id: str, key: str) -> dict[str, Any]:
+        provider = self.get(provider_id)
+        if provider is None:
+            raise ValueError("Провайдер не найден.")
+        clean = (key or "").strip()
+        if len(clean) < 8:
+            raise ValueError("API-ключ слишком короткий.")
+        self.key_manager.store.set(self._key_ref(provider.id), clean)
+        with self._lock:
+            provider.has_key = True
+            provider.last_test = {}
+            self._save()
+        return {"ok": True, "provider": provider.to_dict()}
+
     def remove(self, provider_id: str) -> bool:
         with self._lock:
             existed = self._providers.pop(provider_id, None) is not None

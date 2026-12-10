@@ -65,6 +65,10 @@ class ModelSelectRequest(BaseModel):
     model_id: str
 
 
+class CustomProviderKeyRequest(BaseModel):
+    key: str
+
+
 class ColabLaunchRequest(BaseModel):
     model_id: str
     quant: str | None = None
@@ -298,6 +302,10 @@ def create_model_center_router(center: AIModelCenter | None = None) -> APIRouter
     @router.delete("/cloud/custom/{provider_id}")
     def remove_custom_provider(provider_id: str) -> dict[str, Any]:
         return _safe(lambda: c().remove_custom_provider(provider_id))
+
+    @router.post("/cloud/custom/{provider_id}/key")
+    def set_custom_provider_key(provider_id: str, req: CustomProviderKeyRequest) -> dict[str, Any]:
+        return _safe(lambda: c().set_custom_provider_key(provider_id, req.key))
 
     @router.post("/cloud/custom/{provider_id}/test")
     def test_custom_provider(provider_id: str) -> dict[str, Any]:

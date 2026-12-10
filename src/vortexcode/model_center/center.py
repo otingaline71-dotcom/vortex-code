@@ -163,6 +163,18 @@ class AIModelCenter:
         self.add_event("cloud", f"Добавлен провайдер {provider.name} / {provider.model}.", "info")
         return {"ok": True, "provider": provider.to_dict(), "model_id": registered.id}
 
+    def set_custom_provider_key(self, provider_id: str, key: str) -> dict[str, Any]:
+        result = self.custom_providers_mgr.set_key(provider_id, key)
+        model_id = f"custom:{provider_id}"
+        model = self.registry.get(model_id)
+        if model is not None:
+            model.config["auth_optional"] = False
+            model.status = "installed"
+            self.registry.update_status(model_id, "installed", availability="unknown", error="")
+        test = self.test_custom_provider(provider_id)
+        result["test"] = test
+        return result
+
     def remove_custom_provider(self, provider_id: str) -> dict[str, Any]:
         removed = self.custom_providers_mgr.remove(provider_id)
         self.registry.remove(f"custom:{provider_id}")

@@ -411,6 +411,7 @@
           <div class="sub">${esc(p.endpoint)} · ctx ${esc(p.context_window)} · ${p.has_key ? `key ${esc(p.key_masked)}` : "без ключа"}</div>
         </div>
         <span class="tag ${p.status === "ready" ? "ok" : "warn"}">${esc(statusLabel(p.status))}</span>
+        <button class="btn small ghost" data-action="custom-key" data-id="${esc(p.id)}" data-name="${esc(p.name)}">Update key</button>
         <button class="btn small ghost" data-action="custom-test" data-id="${esc(p.id)}">Test</button>
         <button class="btn small primary" data-action="custom-connect" data-id="${esc(p.id)}">Connect</button>
         <button class="btn small danger" data-action="custom-delete" data-id="${esc(p.id)}">Delete</button>
@@ -927,6 +928,25 @@
       case "connect-cloud": {
         try { const result = await api("/cloud/connect", { method: "POST", body: { node_id: el.dataset.node } }); toast(`Модель подключена: job ${result.job_id}`, "ok"); await loadState(); }
         catch (err) { toast(err.message, "err", 9000); }
+        return;
+      }
+      case "custom-key": {
+        openModal(`API-ключ: ${el.dataset.name || id}`, `
+          <p class="muted">Ключ сохранится в защищённом хранилище и будет проверен запросом к провайдеру.</p>
+          <input id="modal-custom-key" type="password" placeholder="Вставьте API-ключ" autocomplete="off" />
+        `, [
+          { label: "Сохранить и проверить", kind: "primary", onClick: async () => {
+            const key = $("#modal-custom-key").value.trim();
+            if (!key) { toast("Ключ пуст.", "warn"); return; }
+            try {
+              const result = await api(`/cloud/custom/${encodeURIComponent(id)}/key`, { method: "POST", body: { key } });
+              toast(result.test?.ok ? "Ключ сохранён, провайдер работает." : (result.test?.error || "Ключ сохранён, но тест не прошёл."), result.test?.ok ? "ok" : "warn", 9000);
+              closeModal();
+              await loadState();
+            } catch (err) { toast(err.message, "err", 9000); }
+          } },
+          { label: "Отмена", kind: "ghost", onClick: closeModal },
+        ]);
         return;
       }
       case "custom-test": {

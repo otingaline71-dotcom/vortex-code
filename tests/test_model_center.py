@@ -463,6 +463,8 @@ class TestCustomProviders(_ServerMixin, unittest.TestCase):
         built = build_provider(registered, key_manager=keys)
         result = built.chat([{"role": "user", "content": "hi"}])
         self.assertEqual(result.content, "OK")
+        manager.set_key(provider.id, "test-key-456")
+        self.assertTrue(manager.list()[0]["has_key"])
         self.assertTrue(manager.remove(provider.id))
         self.assertFalse(manager.list())
 

@@ -392,6 +392,28 @@ def cmd_model(argv: list[str]) -> int:
         print("Удалить своего провайдера: vortex model remove-provider <id>")
         return 0
 
+    if action in ("set-key", "key-set"):
+        if len(clean) < 2:
+            print("Использование: vortex model set-key <provider|id>")
+            return 2
+        target = " ".join(clean[1:]).strip()
+        import getpass
+
+        try:
+            key = getpass.getpass(f"API-ключ для {target}: ").strip()
+            custom = next((p for p in center.custom_providers() if p["id"] == target or p["name"].lower() == target.lower()), None)
+            if custom:
+                result = center.set_custom_provider_key(custom["id"], key)
+                test = result.get("test") or {}
+                print("✅ Ключ сохранён, провайдер работает." if test.get("ok") else f"⚠️ Ключ сохранён, тест: {test.get('error')}")
+                return 0
+            result = center.save_cloud_key(target, key)
+            print("✅ Ключ проверен и сохранён." if result.get("ok") else f"❌ {result.get('error')}")
+            return 0 if result.get("ok") else 1
+        except Exception as exc:
+            print(f"❌ {exc}")
+            return 1
+
     if action in ("delete-key", "del-key", "remove-key"):
         if len(clean) < 2:
             print("Использование: vortex model delete-key <provider>")

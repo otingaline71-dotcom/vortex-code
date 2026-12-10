@@ -287,6 +287,7 @@ OpenAI-compatible провайдера (OpenRouter/DeepSeek/OpenAI/локаль�
 
 ```bash
 vortex model keys
+vortex model set-key f8c9e060     # обновить/восстановить ключ
 vortex model delete-key deepseek
 vortex model remove-provider <id>
 ```
