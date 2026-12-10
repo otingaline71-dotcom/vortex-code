@@ -1246,9 +1246,10 @@ class DefaultAgent:
                 self.info.get("submission")
                 or getattr(self.model, "last_streamed_text", "")
                 or (self.trajectory[-1].get("response") or self.trajectory[-1].get("observation") if self.trajectory else "")
-                or "[Запрос принят в контекст]"
+                or ""
             )
-            self.env.memory.add_turn(str(raw_u), str(ai_ans))
+            if str(ai_ans).strip():
+                self.env.memory.add_turn(str(raw_u), str(ai_ans))
         except Exception:
             pass
 

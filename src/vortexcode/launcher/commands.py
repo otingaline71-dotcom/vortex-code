@@ -380,6 +380,49 @@ def cmd_model(argv: list[str]) -> int:
     models = center.registry.list()
     active = center.registry.active_model_id
 
+    if action in ("keys", "key-list"):
+        builtin = center.key_manager.list_masked()
+        print("Бесплатные API-провайдеры:")
+        for name, info in sorted(builtin.items()):
+            print(f"  {name:<14} {'✅ ' + info['masked'] if info['present'] else '—'}")
+        print("\nСвои провайдеры:")
+        for row in center.custom_providers():
+            print(f"  {row['id']:<14} {row['name']} / {row['model']}  {'✅ ' + row['key_masked'] if row['has_key'] else 'без ключа'}")
+        print("\nУдалить ключ: vortex model delete-key <provider>")
+        print("Удалить своего провайдера: vortex model remove-provider <id>")
+        return 0
+
+    if action in ("delete-key", "del-key", "remove-key"):
+        if len(clean) < 2:
+            print("Использование: vortex model delete-key <provider>")
+            return 2
+        target = " ".join(clean[1:]).strip()
+        custom = next((p for p in center.custom_providers() if p["id"] == target or p["name"].lower() == target.lower()), None)
+        if custom:
+            result = center.remove_custom_provider(custom["id"])
+            print("🗑 Свой провайдер и ключ удалены." if result.get("ok") else "Провайдер не найден.")
+            return 0 if result.get("ok") else 1
+        result = center.delete_cloud_key(target)
+        print(f"🗑 API-ключ {target} удалён." if result.get("ok") else "Ключ не найден.")
+        return 0 if result.get("ok") else 1
+
+    if action in ("providers-list", "list-providers"):
+        rows = center.custom_providers()
+        if not rows:
+            print("Свои провайдеры не добавлены.")
+            return 0
+        for row in rows:
+            print(f"{row['id']}  {row['name']} / {row['model']}  {'✅ ' + row['key_masked'] if row['has_key'] else 'без ключа'}  {row['endpoint']}")
+        return 0
+
+    if action in ("remove-provider", "del-provider"):
+        if len(clean) < 2:
+            print("Использование: vortex model remove-provider <id>")
+            return 2
+        result = center.remove_custom_provider(clean[1])
+        print("🗑 Провайдер удалён и ключ очищен." if result.get("ok") else "Провайдер не найден.")
+        return 0 if result.get("ok") else 1
+
     if action in ("provider", "providers", "add-provider", "provider-add"):
         try:
             name = input("Название провайдера: ").strip()

@@ -283,6 +283,14 @@ vortex model provider
 
 `vortex model` — интерактивный выбор модели. `vortex model provider` добавляет
 OpenAI-compatible провайдера (OpenRouter/DeepSeek/OpenAI/локальный) и проверяет его.
+Удаление ключей и провайдеров:
+
+```bash
+vortex model keys
+vortex model delete-key deepseek
+vortex model remove-provider <id>
+```
+
 То же доступно на сайте Model Center.
 
 ## 🧹 Полный сброс

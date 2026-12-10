@@ -2039,6 +2039,58 @@ def _finish_project(runtime: Any, new_files: list[str]) -> None:
         runtime._project_prev = None
 
 
+def _recent_document_context(runtime: Any, task_text: str, max_chars: int = 7000) -> str:
+    """Attach the latest generated document when the user says 'по ней/по нему'."""
+    low = (task_text or "").lower()
+    if not any(marker in low for marker in ("по ней", "по нему", "по этому", "этот отчёт", "этот отчет", "эту презентацию", "на основе отчёта", "на основе отчета")):
+        return ""
+    roots = [Path(getattr(runtime.env, "cwd", ".")), Path.home() / "Рабочий стол", Path.home() / "Desktop", Path.home() / "Загрузки", Path.home() / "Downloads"]
+    candidates: list[Path] = []
+    for root in roots:
+        try:
+            if root.is_dir():
+                candidates.extend(
+                    p for p in root.glob("*")
+                    if p.is_file() and p.suffix.lower() in (".docx", ".pdf", ".xlsx", ".pptx", ".md", ".txt")
+                )
+        except OSError:
+            continue
+    if not candidates:
+        return ""
+    latest = max(candidates, key=lambda p: p.stat().st_mtime)
+    try:
+        from vortexcode.attachments.extractors import extract_document_text
+
+        text = extract_document_text(latest, max_chars=max_chars).text
+    except Exception:
+        text = ""
+    if not text.strip():
+        return ""
+    return f"<source_document path=\"{latest}\">\n{text}\n</source_document>"
+
+
+def _pin_created_documents(runtime: Any, files: list[str]) -> int:
+    from vortexcode.attachments.extractors import extract_document_text
+
+    pinned = 0
+    for raw in files:
+        path = Path(raw)
+        if path.suffix.lower() not in (".docx", ".pdf", ".xlsx", ".pptx", ".md", ".txt"):
+            continue
+        try:
+            text = extract_document_text(path, max_chars=5000).text
+        except Exception:
+            continue
+        if not text.strip():
+            continue
+        try:
+            runtime.env.memory.add_fact(f"Содержимое документа {path}:\n{text[:4500]}")
+            pinned += 1
+        except Exception:
+            pass
+    return pinned
+
+
 def _project_context(runtime: Any, max_files: int = 25, max_chars: int = 16000) -> str:
     """Compact project snapshot for PLAN mode so the model sees the actual files."""
     root = Path(getattr(runtime.env, "cwd", None) or runtime.env.workspace_dir).resolve()
@@ -3420,6 +3472,10 @@ def run_interactive_shell(
                 runtime.colab.state.model_name = saved_m
 
         task_text = user_in[len("/run ") :].strip() if user_in.startswith("/run ") else user_in
+        if not user_in.startswith("/run"):
+            doc_ctx = _recent_document_context(runtime, task_text)
+            if doc_ctx:
+                task_text = task_text + "\n\n" + doc_ctx
         if not user_in.startswith("/run") and is_conversational_request(task_text):
             from vortexcode.formatting import clean_model_text
             from vortexcode.model_center import get_center
@@ -3576,6 +3632,10 @@ def run_interactive_shell(
                     border_style="green",
                 )
             )
+
+        pinned_docs = _pin_created_documents(runtime, existing) if existing else 0
+        if pinned_docs:
+            console.print(f"[dim]📎 Документы добавлены в контекст: {pinned_docs}[/dim]")
 
         # Compact 1-line memory footer (do NOT re-print top status box after every turn)
         new_stats = runtime.env.memory.get_summary_stats()
