@@ -1264,8 +1264,31 @@ class ColabManager:
                 stage("executing_notebook", line.strip()[:300])
 
         exec_result = self.exec_python(session, file=notebook_path, timeout=timeout, on_line=on_exec_line)
-        elapsed = time.time() - started
         output = exec_result.get("output") or "\n".join(streamed)
+
+        def transient_runtime(text: str) -> bool:
+            low = (text or "").lower()
+            return any(marker in low for marker in ("503", "service unavailable", "httpstatuserror", "kernels", "connection reset", "temporarily unavailable"))
+
+        if not exec_result.get("ok") and transient_runtime(output):
+            stage("recovering_runtime", "Colab временно вернул 503/недоступное ядро — перезапускаю kernel…")
+            restart = None
+            try:
+                restart = self.restart_kernel(session)
+            except Exception as exc:
+                restart = {"ok": False, "output": str(exc)}
+            if restart and restart.get("ok"):
+                time.sleep(2.0)
+                streamed.clear()
+                exec_result = self.exec_python(session, file=notebook_path, timeout=timeout, on_line=on_exec_line)
+                output = exec_result.get("output") or "\n".join(streamed)
+            if not exec_result.get("ok") and transient_runtime(output):
+                raise ColabError(
+                    "Colab временно недоступен (503 Service Unavailable / kernel unavailable). "
+                    "Это ограничение бесплатного Colab, а не ошибка проекта. "
+                    "Сессия будет остановлена — повторите Launch через 1–2 минуты."
+                )
+        elapsed = time.time() - started
         for line in output.splitlines():
             match = STAGE_RE.search(line)
             if match:

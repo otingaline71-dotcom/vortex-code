@@ -37,7 +37,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from vortexcode import REPO_ROOT, __version__
+from vortexcode import REPO_ROOT
 from vortexcode.agent.agents import DefaultAgent
 from vortexcode.agent.conversation import is_conversational_request, is_new_file_request, suggested_filename
 from vortexcode.agent.problem_statement import (
@@ -47,7 +47,6 @@ from vortexcode.agent.problem_statement import (
 )
 from vortexcode.bridge.client_port_server import create_app
 from vortexcode.bridge.colab_connector import read_windows_clipboard
-from vortexcode.environment.sandbox import verify_file_in_sandbox
 from vortexcode.environment.vortex_env import get_default_desktop_dir, is_binary_or_image_file
 from vortexcode.run.run_single import (
     RichConsoleAgentHook,
@@ -828,7 +827,6 @@ def _detect_and_intercept_raw_code(runtime: Any, user_in: str) -> str:
     if not raw:
         return raw
 
-    ws_dir = Path(runtime.env.workspace_dir).resolve()
     extracted_code = ""
     task_text = ""
 
@@ -2036,6 +2034,56 @@ def _finish_project(runtime: Any, new_files: list[str]) -> None:
         runtime._project_prev = None
 
 
+def _project_context(runtime: Any, max_files: int = 25, max_chars: int = 16000) -> str:
+    """Compact project snapshot for PLAN mode so the model sees the actual files."""
+    root = Path(getattr(runtime.env, "cwd", None) or runtime.env.workspace_dir).resolve()
+    if root == getattr(runtime.env, "harness_root", None):
+        root = Path(runtime.env.workspace_dir).resolve()
+    if not root.is_dir():
+        return ""
+    skip = {".git", ".venv", "node_modules", "__pycache__", "dist", "build", "trajectories", ".vortex_memory"}
+    text_ext = {
+        ".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".json", ".md", ".txt",
+        ".yaml", ".yml", ".toml", ".ini", ".sh", ".c", ".h", ".cpp", ".go", ".rs", ".java",
+    }
+    doc_ext = {".docx", ".pdf", ".xlsx", ".pptx", ".doc", ".odt"}
+    files: list[Path] = []
+    for path in sorted(root.rglob("*")):
+        if len(files) >= max_files:
+            break
+        if not path.is_file():
+            continue
+        if any(part in skip for part in path.relative_to(root).parts):
+            continue
+        if path.suffix.lower() in text_ext or path.suffix.lower() in doc_ext:
+            files.append(path)
+    if not files:
+        return ""
+    lines = [f"<project_files root=\"{root}\">"]
+    used = 0
+    for path in files:
+        rel = path.relative_to(root)
+        lines.append(f"### {rel} ({path.stat().st_size} bytes)")
+        try:
+            if path.suffix.lower() in doc_ext:
+                from vortexcode.attachments.extractors import extract_document_text
+
+                snippet = extract_document_text(path, max_chars=2500).text
+            else:
+                snippet = path.read_text(encoding="utf-8", errors="replace")[:3500]
+        except Exception:
+            continue
+        if used + len(snippet) > max_chars:
+            snippet = snippet[: max(0, max_chars - used)]
+        if snippet:
+            lines.append(snippet)
+            used += len(snippet)
+        if used >= max_chars:
+            break
+    lines.append("</project_files>")
+    return "\n".join(lines)
+
+
 def _run_plan_mode(runtime: Any, task_text: str) -> None:
     from vortexcode.formatting import clean_model_text
     from vortexcode.model_center import get_center
@@ -2043,11 +2091,14 @@ def _run_plan_mode(runtime: Any, task_text: str) -> None:
     plan_system = (
         "Ты в режиме PLAN (как в Claude Code). Составь конкретный пошаговый план. "
         "НЕ создавай и не изменяй файлы, НЕ вызывай инструменты. "
-        "Укажи файлы, действия, порядок и проверки. Отвечай кратко по-русски."
+        "Укажи файлы, действия, порядок и проверки. Отвечай кратко по-русски. "
+        "Ниже может быть приложен снимок файлов проекта — используй его, не говори, что файлов нет."
     )
+    project_ctx = _project_context(runtime)
+    plan_user = task_text + (("\n\n" + project_ctx) if project_ctx else "")
     try:
         with console.status("[cyan]📋 Составляю план…[/cyan]", spinner="dots"):
-            result = get_center().chat(_chat_messages(runtime, task_text, plan_system))
+            result = get_center().chat(_chat_messages(runtime, plan_user, plan_system))
         plan = clean_model_text(str(result.get("content") or "")).strip()
     except Exception as exc:
         console.print(f"[bold red]План не составлен:[/bold red] {rich_escape(str(exc))}")
