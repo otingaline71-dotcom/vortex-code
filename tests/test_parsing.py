@@ -34,6 +34,21 @@ class TestMalformedFences(unittest.TestCase):
         _thought, action = ThoughtActionParser()({"message": raw}, [], strict=False)
         self.assertTrue(action.startswith("make_xlsx "))
 
+    def test_inner_backticks_do_not_truncate_write_file(self) -> None:
+        # A code payload may itself contain triple backticks (e.g. building a
+        # markdown fence). Those inline runs must not close the outer fence.
+        raw = (
+            "```\n"
+            'write_file "bot.py"\n'
+            'block = f"### {rel}\\n```\\n{body}\\n```\\n"\n'
+            "end_of_file\n"
+            "```"
+        )
+        _thought, action = ThoughtActionParser()({"message": raw}, [], strict=False)
+        self.assertTrue(action.startswith('write_file "bot.py"'))
+        self.assertIn("block = f", action)
+        self.assertIn("end_of_file", action)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -181,7 +181,14 @@ class ThoughtActionParser(AbstractParseFunction, BaseModel):
         else:
             message_clean = message
 
-        pattern = re.compile(r"```(\w+)?\s*\n(.*?)```", re.DOTALL)
+        # Only treat a triple-backtick run at the START of a line (or right at the
+        # very end of the message) as the closing fence. Inline ``` inside a code
+        # payload (e.g. an f-string like `f"```\n{body}\n```"`) must not truncate
+        # the action, otherwise write_file content gets cut off mid-string.
+        pattern = re.compile(
+            r"```(\w+)?[^\n]*\n(.*?)(?:\n```[ \t]*(?=\n|\Z)|```[ \t]*\Z|\Z)",
+            re.DOTALL,
+        )
         matches = list(pattern.finditer(message_clean))
         if not matches:
             # Recover a command from leaked <tool_call>/<shell>/<arg_key> XML instead of
