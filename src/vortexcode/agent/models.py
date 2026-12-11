@@ -97,7 +97,7 @@ class ColabBridgeModelConfig(BaseModel):
     top_p: float = 0.9
     repeat_penalty: float = 1.15
     repeat_last_n: int = 256
-    max_tokens: int = 4096
+    max_tokens: int = 8192
     num_ctx: int = 16384
     enable_thinking: bool = False
     stream_raw_code: bool = False
@@ -112,7 +112,7 @@ class RegistryModelConfig(BaseModel):
     model_id: str = ""
     temperature: float = 0.2
     top_p: float = 0.9
-    max_tokens: int = 2048
+    max_tokens: int = 8192
     num_ctx: int = 8192
     type: Literal["registry"] = "registry"
     model_config = ConfigDict(extra="forbid")
@@ -590,8 +590,10 @@ class ColabBridgeModel(AbstractModel):
         s = (text or "").rstrip()
         if not s:
             return s
-        has_write = bool(re.search(r"(?m)^(write_file|create_file|save_file)\s+", s))
-        has_edit = bool(re.search(r"(?m)^edit\s+\d+:\d+", s))
+        has_write = bool(
+            re.search(r"(?m)^(?:```\w*[ \t]*)?(write_file|create_file|save_file)\s+", s)
+        )
+        has_edit = bool(re.search(r"(?m)^(?:```\w*[ \t]*)?edit\s+\d+:\d+", s))
         if has_write and not re.search(r"(?m)^(end_of_file|EOF)\s*$", s):
             s += "\nend_of_file"
         elif has_edit and not re.search(r"(?m)^(end_of_edit|EOF)\s*$", s):
@@ -1035,7 +1037,9 @@ class ColabBridgeModel(AbstractModel):
 
         # Check the LAST file/edit command block: if it already contains its explicit EOF marker
         # AND fences are balanced (or no fences were used), generation is finished — never loop!
-        file_cmds = list(re.finditer(r"(?m)^(write_file|create_file|save_file|edit)\s+", s))
+        file_cmds = list(
+            re.finditer(r"(?m)^(?:```\w*[ \t]*)?(write_file|create_file|save_file|edit)\s+", s)
+        )
         if file_cmds:
             tail_after_last_cmd = s[file_cmds[-1].start() :]
             has_eof = bool(re.search(r"(?m)^(end_of_file|end_of_edit|EOF)\s*$", tail_after_last_cmd))
@@ -1485,30 +1489,45 @@ class ColabBridgeModel(AbstractModel):
             pref_model = ""
         text, used_label = self._stream_free_router_chat(messages, preferred_model=pref_model or None)
         if text:
-            if self._needs_continuation(text, self._last_done_reason) and self._last_done_reason != "repetition_stopped":
+            # Keep asking the model to finish the block until it is complete.
+            # A single round is not enough: the continuation itself can be cut
+            # by the output-token limit, leaving the file truncated mid-function.
+            for _round in range(3):
+                if self._last_done_reason == "repetition_stopped":
+                    break
+                if not self._needs_continuation(text, self._last_done_reason):
+                    break
                 clean_head, tail_anchor = self._prepare_clean_head(text)
-                if tail_anchor:
-                    is_edit_cmd = bool(re.search(r"(?m)^edit\s+\d+:\d+", clean_head)) and not bool(
-                        re.search(r"(?m)^(write_file|create_file|save_file)\s+", clean_head)
-                    )
-                    end_marker = "end_of_edit" if is_edit_cmd else "end_of_file"
-                    cont_messages = list(messages) + [
-                        {"role": "assistant", "content": clean_head[-3000:]},
-                        {
-                            "role": "user",
-                            "content": (
-                                f"Продолжи СТРОГО со следующей строки после хвоста:\n{tail_anchor}\n"
-                                f"Допиши остаток кода, поставь `{end_marker}` и закрой ```."
-                            ),
-                        },
-                    ]
-                    cont_chunk, _ = self._stream_free_router_chat(
-                        cont_messages,
-                        preferred_model=used_label,
-                        header_label=f"\n🔄 [{used_label} | авто-допись] (Esc = стоп): ",
-                    )
-                    if cont_chunk:
-                        text = self._stitch_continuation(clean_head, cont_chunk)
+                if not tail_anchor:
+                    break
+                is_edit_cmd = bool(
+                    re.search(r"(?m)^(?:```\w*[ \t]*)?edit\s+\d+:\d+", clean_head)
+                ) and not bool(
+                    re.search(r"(?m)^(?:```\w*[ \t]*)?(write_file|create_file|save_file)\s+", clean_head)
+                )
+                end_marker = "end_of_edit" if is_edit_cmd else "end_of_file"
+                cont_messages = list(messages) + [
+                    {"role": "assistant", "content": clean_head[-3000:]},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Продолжи СТРОГО со следующей строки после хвоста:\n{tail_anchor}\n"
+                            f"Допиши остаток кода, поставь `{end_marker}` и закрой ```."
+                        ),
+                    },
+                ]
+                cont_chunk, _ = self._stream_free_router_chat(
+                    cont_messages,
+                    preferred_model=used_label,
+                    header_label=f"\n🔄 [{used_label} | авто-допись {_round + 1}/3] (Esc = стоп): ",
+                )
+                if not cont_chunk:
+                    break
+                merged = self._stitch_continuation(clean_head, cont_chunk)
+                has_eof = bool(re.search(r"(?m)^(end_of_file|end_of_edit)\s*$", merged))
+                text = merged
+                if has_eof and not self._needs_continuation(text, "stop"):
+                    break
             if self._needs_continuation(text, "stop"):
                 text = self._repair_incomplete_block(text)
             self.last_streamed_text = text.strip()

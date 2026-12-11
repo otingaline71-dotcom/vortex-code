@@ -21,7 +21,7 @@ from . import paths
 class GenerationSettings:
     temperature: float = 0.2
     top_p: float = 0.9
-    max_tokens: int = 2048
+    max_tokens: int = 8192
     repeat_penalty: float = 1.1
     num_ctx: int = 8192
     reasoning_level: str = "medium"

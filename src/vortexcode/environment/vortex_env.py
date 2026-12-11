@@ -357,6 +357,7 @@ class VortexEnv:
         self._edit_syntax_streak: dict[str, int] = {}
         self._force_full_rewrite: set[str] = set()
         self._write_syntax_streak: dict[str, int] = {}
+        self._write_syntax_last_body: dict[str, str] = {}
         self._missing_dep_streak: dict[tuple[str, str], int] = {}
         self.runtime_mode: str = ""
         self.current_task_text: str = ""
@@ -1312,7 +1313,11 @@ class VortexEnv:
 
             write_key = str(p.resolve())
             write_streak = self._write_syntax_streak.get(write_key, 0)
-            if write_streak >= 3:
+            last_failed_body = self._write_syntax_last_body.get(write_key)
+            # Block only when the SAME broken content is submitted again after 3
+            # failures. A corrected (different) rewrite must always be allowed to
+            # recover; otherwise the file gets permanently bricked for the run.
+            if write_streak >= 3 and last_failed_body == content:
                 self.last_sandbox_passed = False
                 self.last_sandbox_report = "write_file syntax-error loop guard"
                 return (
@@ -1320,6 +1325,10 @@ class VortexEnv:
                     "Файл не изменён. Начните с минимального валидного скрипта или "
                     "исправьте код вручную, затем повторите запись."
                 )
+            if write_streak >= 3:
+                # A new, different body — reset the guard and let it try again.
+                self._write_syntax_streak.pop(write_key, None)
+                self._write_syntax_last_body.pop(write_key, None)
             # A full standalone script must not be merged with the previous one:
             # auto-inheritance can duplicate functions or drop helper symbols.
             looks_complete = "if __name__" in content or len(body_lines) >= 100
@@ -1350,6 +1359,7 @@ class VortexEnv:
                     if not inh_res.passed and inh_res.syntax_error:
                         streak = self._write_syntax_streak.get(write_key, 0) + 1
                         self._write_syntax_streak[write_key] = streak
+                        self._write_syntax_last_body[write_key] = content
                         self.last_sandbox_passed = False
                         self.last_sandbox_report = inh_res.syntax_error
                         stop = ""
@@ -1372,6 +1382,7 @@ class VortexEnv:
             if lint_err:
                 streak = self._write_syntax_streak.get(write_key, 0) + 1
                 self._write_syntax_streak[write_key] = streak
+                self._write_syntax_last_body[write_key] = content
                 self.last_sandbox_passed = False
                 self.last_sandbox_report = lint_err
                 stop = ""
@@ -1413,6 +1424,7 @@ class VortexEnv:
                     )
                 streak = self._write_syntax_streak.get(write_key, 0) + 1
                 self._write_syntax_streak[write_key] = streak
+                self._write_syntax_last_body[write_key] = content
                 err_center = sb.first_error_line or 1
                 stop = ""
                 if streak >= 3:
@@ -1428,6 +1440,7 @@ class VortexEnv:
                     + stop
                 )
             self._write_syntax_streak.pop(write_key, None)
+            self._write_syntax_last_body.pop(write_key, None)
             sb_note = f"\n{sb.summary_report}" if sb is not None else ""
             return (
                 f"✅ Файл `{p}` успешно создан и записан ({len(content.splitlines())} строк), добавлен в файловый контекст ИИ!"

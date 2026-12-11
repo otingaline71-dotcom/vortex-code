@@ -98,6 +98,36 @@ class TestWriteFileLoopGuard(unittest.TestCase):
             finally:
                 env.close()
 
+    def test_corrected_rewrite_recovers_after_three_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            target = ws / "demo.py"
+            target.write_text("x = 1\n", encoding="utf-8")
+            env = VortexEnv(EnvironmentConfig(workspace_dir=ws))
+            env.start()
+            try:
+                bad = (
+                    f'write_file "{target}"\n'
+                    "def broken(:\n"
+                    "  pass\n"
+                    "end_of_file"
+                )
+                for _ in range(3):
+                    env.communicate(bad)
+                # A different, valid body must NOT be bricked by the loop guard.
+                good = (
+                    f'write_file "{target}"\n'
+                    "def ok():\n"
+                    "    return 42\n"
+                    "end_of_file"
+                )
+                out = env.communicate(good)
+                self.assertNotIn("СТОП ЦИКЛА WRITE_FILE", out)
+                self.assertIn("✅", out)
+                self.assertIn("def ok", target.read_text(encoding="utf-8"))
+            finally:
+                env.close()
+
     def test_complete_rewrite_skips_auto_inheritance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)

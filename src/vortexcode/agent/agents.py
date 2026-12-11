@@ -932,7 +932,7 @@ class DefaultAgent:
                 step.exit_status = "word_route_guard"
                 step.submission = step.observation
                 return step
-            if self._consecutive_write_errors >= 3:
+            if self._consecutive_write_errors >= 3 and self.fail_fast:
                 step.observation = (
                     "❌ СТОП ЦИКЛА WRITE_FILE: 3 полные перезаписи подряд завершились "
                     "ошибкой песочницы. Задача остановлена, чтобы не тратить шаги. "
