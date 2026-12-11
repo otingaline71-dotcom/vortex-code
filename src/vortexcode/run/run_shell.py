@@ -1629,7 +1629,7 @@ def render_status_bar(runtime: Any, port: int, mode: str) -> None:
 
     ui_mode = getattr(runtime, "ui_mode", "build").upper()
     ui_style = "bold black on bright_magenta" if ui_mode == "PLAN" else "bold black on bright_green"
-    ff_badge = "FF" if getattr(runtime, "fail_fast", True) else "RETRY"
+    ff_badge = "FF" if getattr(runtime, "fail_fast", False) else "RETRY"
     primary = [
         ("⚡ VORTEX ", "bold bright_cyan"),
         (f" {ui_mode} ", ui_style),
@@ -1678,7 +1678,7 @@ def _help_categories(full: bool = False) -> list[tuple[str, list[tuple[str, str]
     models = [
         ("/center, /ai", "AI Model Center: модели, загрузки, облако, Colab, блокноты"),
         ("/chat <текст>", "Обычный чат с активной моделью без файловых действий"),
-        ("/failfast [on|off]", "Стоп после первой ошибки без повторных токенов"),
+        ("/failfast [on|off]", "Переключить стоп-после-первой-ошибки (без аргумента — toggle)"),
         ("/thinking [off|low|medium|high]", "Уровень рассуждений модели"),
         ("/plan [задача]", "PLAN MODE: только план, без файлов и инструментов"),
         ("/build [задача]", "BUILD MODE: выполнение и работа с файлами"),
@@ -2182,7 +2182,7 @@ def run_interactive_shell(
         runtime = start_background_client_port(workspace_dir=workspace_dir, port=port)
     current_mode = initial_mode
     runtime.ui_mode = getattr(runtime, "ui_mode", "build")
-    runtime.fail_fast = getattr(runtime, "fail_fast", True)
+    runtime.fail_fast = getattr(runtime, "fail_fast", False)
     try:
         from vortexcode.model_center import get_center
 
@@ -2798,8 +2798,13 @@ def run_interactive_shell(
                 continue
 
             if low == "/failfast" or low.startswith(("/failfast ", "/oneshot")):
-                arg_ff = user_in.split(None, 1)[1].strip().lower() if len(user_in.split(None, 1)) > 1 else "on"
-                runtime.fail_fast = arg_ff not in ("off", "0", "false", "no", "выкл")
+                parts = user_in.split(None, 1)
+                if len(parts) > 1:
+                    arg_ff = parts[1].strip().lower()
+                    runtime.fail_fast = arg_ff not in ("off", "0", "false", "no", "выкл", "disable")
+                else:
+                    # No argument: toggle the current state.
+                    runtime.fail_fast = not getattr(runtime, "fail_fast", False)
                 console.print(
                     "[bold green]⚡ fail-fast ON:[/bold green] одна ошибка действия — стоп без повторных токенов."
                     if runtime.fail_fast
@@ -3560,9 +3565,15 @@ def run_interactive_shell(
             except Exception:
                 pass
         cfg = runtime.load_agent_config(current_mode)
-        if getattr(runtime, "fail_fast", True):
+        if getattr(runtime, "fail_fast", False):
             cfg.fail_fast = True
             cfg.max_requeries = 0
+        else:
+            # Retry mode: let the agent keep going after a sandbox/syntax error
+            # and re-query the model up to the configured limit.
+            cfg.fail_fast = False
+            if not cfg.max_requeries:
+                cfg.max_requeries = 3
         # Auto-route document/file-creation tasks to DOCS mode: this activates the
         # DOCS verification gate, so a refusal or a text-only answer without a real
         # created file is rejected and the model is pushed to actually use tools.
