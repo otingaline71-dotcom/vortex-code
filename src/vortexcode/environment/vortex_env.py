@@ -1690,6 +1690,14 @@ class VortexEnv:
 
         # 8. Built-in `cd` handling to persist working directory across steps
         if cmd == "cd":
+            # If the line chains/redirects commands (e.g. `cd dir && ls -la`),
+            # hand it to the real shell instead of treating the whole tail as a path.
+            chain_ops = {"&&", "||", ";", "|", "&"}
+            has_chain = any(t in chain_ops for t in args) or any(
+                re.fullmatch(r"\d*[<>]{1,2}&?\d*", t) for t in args
+            )
+            if has_chain:
+                return self._execute_shell(action, timeout=timeout)
             default_cd = self.desktop_dir if self.workspace_dir == self.harness_root else self.workspace_dir
             target_dir = self._resolve_path(raw_arg_tail or (args[0] if args else "")) if args else default_cd
             if target_dir.exists() and target_dir.is_dir():
