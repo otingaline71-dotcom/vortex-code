@@ -580,11 +580,16 @@ class VortexTextualApp(App[str | None]):
                             )
                         yield Static("", id="custom-provider-result", classes="form-note")
                     yield Static(
-                        "РЕЕСТР МОДЕЛЕЙ · выбери строку и нажми Enter, чтобы применить",
+                        "РЕЕСТР МОДЕЛЕЙ · выбери строку, затем нажми «Активировать модель»",
                         classes="form-title",
                     )
                     yield DataTable(id="model-table", cursor_type="row")
                     with Horizontal(id="model-actions"):
+                        yield Button(
+                            "Активировать модель",
+                            id="activate-model",
+                            variant="primary",
+                        )
                         yield Select(
                             [
                                 ("Низкий", "low"),

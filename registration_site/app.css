@@ -1,0 +1,154 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: #11111b;
+  color: #cdd6f4;
+  font-synthesis: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(ellipse at top, #25263a 0, transparent 56%),
+    #11111b;
+}
+
+.card {
+  width: min(100%, 520px);
+  padding: clamp(24px, 6vw, 42px);
+  border: 1px solid #45475a;
+  border-radius: 18px;
+  background: #1e1e2e;
+  box-shadow: 0 24px 80px #0006;
+}
+
+.brand {
+  color: #b4befe;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+}
+
+.eyebrow {
+  margin: 34px 0 8px;
+  color: #89b4fa;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+h1 {
+  margin: 0;
+  color: #f5e0dc;
+  font-size: clamp(1.7rem, 5vw, 2.25rem);
+  line-height: 1.15;
+}
+
+.intro {
+  margin: 14px 0 28px;
+  color: #a6adc8;
+  line-height: 1.6;
+}
+
+form {
+  display: grid;
+  gap: 12px;
+}
+
+form > label:not(.consent) {
+  color: #bac2de;
+  font-size: 0.92rem;
+  font-weight: 650;
+}
+
+select,
+input[type="text"] {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid #585b70;
+  border-radius: 9px;
+  outline: none;
+  background: #181825;
+  color: #f2f2f7;
+  font: inherit;
+}
+
+select:focus,
+input[type="text"]:focus {
+  border-color: #89b4fa;
+  box-shadow: 0 0 0 3px #89b4fa2c;
+}
+
+.consent {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 8px 0;
+  color: #a6adc8;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.consent input {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: #89b4fa;
+}
+
+button {
+  min-height: 50px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 9px;
+  background: #89b4fa;
+  color: #11111b;
+  font: inherit;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #b4d0ff;
+}
+
+button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.result {
+  min-height: 1.5em;
+  margin: 2px 0 0;
+  color: #a6e3a1;
+}
+
+.result.error {
+  color: #f38ba8;
+}
+
+.privacy {
+  margin: 24px 0 0;
+  padding-top: 18px;
+  border-top: 1px solid #313244;
+  color: #7f849c;
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+
+.trap {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}

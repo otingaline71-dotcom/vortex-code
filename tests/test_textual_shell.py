@@ -160,6 +160,26 @@ def test_textual_keyboard_shortcuts_switch_pages(tmp_path: Path) -> None:
     asyncio.run(exercise())
 
 
+def test_model_activation_button_is_visible_and_activates_selected_model(
+    tmp_path: Path,
+) -> None:
+    center = _ModelCenter()
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=center,
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            button = app.query_one("#activate-model")
+            assert str(button.label) == "Активировать модель"
+            await pilot.click("#activate-model")
+            assert center.registry.active_model_id == "model-test"
+
+    asyncio.run(exercise())
+
+
 def test_f12_returns_to_classic_shell(tmp_path: Path) -> None:
     app = VortexTextualApp(
         _runtime(tmp_path / "workspace"),

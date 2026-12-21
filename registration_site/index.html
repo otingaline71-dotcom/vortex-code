@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Оставьте контакт для связи.">
+    <title>Регистрация — VortexCode</title>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <main class="card">
+      <div class="brand">VortexCode</div>
+      <p class="eyebrow">РЕГИСТРАЦИЯ</p>
+      <h1>Оставь контакт для связи</h1>
+      <p class="intro">Укажи Telegram username или номер WhatsApp — достаточно одного контакта.</p>
+
+      <form id="registration-form" novalidate>
+        <label for="platform">Способ связи</label>
+        <select id="platform" name="platform" required>
+          <option value="telegram">Telegram</option>
+          <option value="whatsapp">WhatsApp</option>
+        </select>
+
+        <label id="contact-label" for="contact">Telegram username</label>
+        <input
+          id="contact"
+          name="contact"
+          type="text"
+          placeholder="@username"
+          autocomplete="off"
+          maxlength="40"
+          required
+        >
+
+        <div class="trap" aria-hidden="true">
+          <label for="website">Оставь это поле пустым</label>
+          <input id="website" name="website" tabindex="-1" autocomplete="off">
+        </div>
+
+        <label class="consent">
+          <input type="checkbox" name="consent" value="yes" required>
+          <span>
+            Согласен(на), что выбранный контакт будет сохранён на сервере
+            для связи по этой заявке. Пароли и API-ключи сюда не вводить.
+          </span>
+        </label>
+
+        <button id="submit-button" type="submit">Отправить контакт</button>
+        <p id="result" class="result" role="status" aria-live="polite"></p>
+      </form>
+
+      <p class="privacy">
+        Сохраняется только выбранный контакт и время заявки. Список доступен
+        администратору сервера по SSH; он может удалить запись.
+      </p>
+    </main>
+  </body>
+</html>

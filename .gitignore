@@ -11,6 +11,10 @@ auth.json
 **/auth.json
 **/opencode-auth.json
 **/credentials.json
+*.sqlite3
+*.sqlite3-*
+registrations.csv
+registration_exports/
 *.pem
 *.key
 *.p12
