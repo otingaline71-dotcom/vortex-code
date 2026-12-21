@@ -16,6 +16,23 @@ python3 registration_site/server.py --host 0.0.0.0 --port 8766
 входящие подключения. Для публичного доступа из интернета понадобятся домен,
 HTTPS и отдельная настройка reverse proxy; этот проект сам firewall не меняет.
 
+Запуск в фоне без установки системной службы:
+
+```bash
+mkdir -p -m 700 ~/.local/share/vortex-registration
+umask 077
+nohup python3 ~/vortex-registration-site/server.py \
+  --host 0.0.0.0 --port 8766 \
+  > ~/.local/share/vortex-registration/server.log 2>&1 </dev/null &
+echo $! > ~/.local/share/vortex-registration/server.pid
+```
+
+Остановить процесс:
+
+```bash
+kill "$(cat ~/.local/share/vortex-registration/server.pid)"
+```
+
 ## Где данные и как ими управлять
 
 SQLite-файл по умолчанию хранится вне проекта:

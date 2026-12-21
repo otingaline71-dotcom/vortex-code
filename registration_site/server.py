@@ -113,8 +113,6 @@ class RegistrationHandler(BaseHTTPRequestHandler):
         status: int,
         body: bytes,
         content_type: str,
-        *,
-        allow_origin: bool = False,
     ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -129,8 +127,6 @@ class RegistrationHandler(BaseHTTPRequestHandler):
             "connect-src 'self'; form-action 'self'; base-uri 'none'; "
             "frame-ancestors 'none'",
         )
-        if allow_origin:
-            self.send_header("Access-Control-Allow-Origin", "null")
         self.end_headers()
         self.wfile.write(body)
 
@@ -190,7 +186,7 @@ class RegistrationHandler(BaseHTTPRequestHandler):
             self._respond(400, _json_bytes({"message": str(exc)}), "application/json; charset=utf-8")
             return
 
-        ensure_database()
+        ensure_database(DB_PATH)
         created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         try:
             with sqlite3.connect(DB_PATH, timeout=5) as connection:

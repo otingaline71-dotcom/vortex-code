@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+from http.server import ThreadingHTTPServer
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 import pytest
 
+import registration_site.server as registration_server
 from registration_site.server import (
     RegistrationError,
     delete_registration,
@@ -56,3 +61,38 @@ def test_database_schema_and_single_record_deletion(tmp_path) -> None:
 
     assert delete_registration(record_id, db_path) is True
     assert delete_registration(record_id, db_path) is False
+
+
+def test_http_form_stores_only_consented_contact(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "private" / "registrations.sqlite3"
+    monkeypatch.setattr(registration_server, "DB_PATH", db_path)
+    registration_server._requests_by_ip.clear()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), registration_server.RegistrationHandler)
+    worker = threading.Thread(target=httpd.serve_forever, daemon=True)
+    worker.start()
+    base_url = f"http://127.0.0.1:{httpd.server_port}"
+    try:
+        body = urlencode(
+            {
+                "platform": "telegram",
+                "contact": "@vortex_test",
+                "consent": "yes",
+                "website": "",
+            }
+        ).encode()
+        request = Request(
+            f"{base_url}/register",
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        with urlopen(request, timeout=3) as response:
+            assert response.status == 201
+        with sqlite3.connect(db_path) as connection:
+            rows = connection.execute(
+                "SELECT platform, contact FROM registrations"
+            ).fetchall()
+        assert rows == [("telegram", "@vortex_test")]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        worker.join(timeout=3)
