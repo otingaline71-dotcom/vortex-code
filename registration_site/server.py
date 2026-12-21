@@ -28,10 +28,23 @@ MAX_BODY_BYTES = 8_192
 RATE_WINDOW_SECONDS = 60
 RATE_LIMIT = 5
 _requests_by_ip: dict[str, list[float]] = {}
+_EMAIL_RE = re.compile(
+    r"^[^@\s]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$"
+)
 
 
 class RegistrationError(ValueError):
     pass
+
+
+def normalize_email(raw: str) -> str:
+    value = raw.strip().lower()
+    if len(value) > 254 or not _EMAIL_RE.fullmatch(value):
+        raise RegistrationError(
+            "Укажи корректный адрес почты, например name@example.com."
+        )
+    return value
 
 
 def normalize_contact(platform: str, contact: str) -> str:
@@ -70,11 +83,19 @@ def ensure_database(db_path: Path = DB_PATH) -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 platform TEXT NOT NULL CHECK(platform IN ('telegram', 'whatsapp')),
                 contact TEXT NOT NULL,
+                email TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 UNIQUE(platform, contact)
             )
             """
         )
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(registrations)")
+        }
+        if "email" not in columns:
+            connection.execute(
+                "ALTER TABLE registrations ADD COLUMN email TEXT NOT NULL DEFAULT ''"
+            )
     try:
         db_path.chmod(0o600)
     except OSError:
@@ -182,6 +203,7 @@ class RegistrationHandler(BaseHTTPRequestHandler):
         try:
             platform = fields.get("platform", [""])[0]
             contact = normalize_contact(platform, fields.get("contact", [""])[0])
+            email = normalize_email(fields.get("email", [""])[0])
         except RegistrationError as exc:
             self._respond(400, _json_bytes({"message": str(exc)}), "application/json; charset=utf-8")
             return
@@ -190,9 +212,23 @@ class RegistrationHandler(BaseHTTPRequestHandler):
         created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         try:
             with sqlite3.connect(DB_PATH, timeout=5) as connection:
+                duplicate = connection.execute(
+                    "SELECT 1 FROM registrations WHERE (platform = ? AND contact = ?) OR email = ? LIMIT 1",
+                    (platform, contact, email),
+                ).fetchone()
+                if duplicate:
+                    self._respond(
+                        200,
+                        _json_bytes(
+                            {"message": "Этот контакт или почта уже зарегистрированы."}
+                        ),
+                        "application/json; charset=utf-8",
+                    )
+                    return
                 connection.execute(
-                    "INSERT INTO registrations(platform, contact, created_at) VALUES (?, ?, ?)",
-                    (platform, contact, created_at),
+                    "INSERT INTO registrations(platform, contact, email, created_at)"
+                    " VALUES (?, ?, ?, ?)",
+                    (platform, contact, email, created_at),
                 )
         except sqlite3.IntegrityError:
             self._respond(
@@ -223,10 +259,11 @@ def export_csv(destination: Path | None = None) -> Path:
         "w", encoding="utf-8", newline=""
     ) as stream:
         writer = csv.writer(stream)
-        writer.writerow(("id", "platform", "contact", "created_at"))
+        writer.writerow(("id", "platform", "contact", "email", "created_at"))
         writer.writerows(
             connection.execute(
-                "SELECT id, platform, contact, created_at FROM registrations ORDER BY id"
+                "SELECT id, platform, contact, email, created_at"
+                " FROM registrations ORDER BY id"
             )
         )
     try:

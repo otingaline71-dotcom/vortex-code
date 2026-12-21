@@ -13,7 +13,7 @@
       <div class="brand">VortexCode</div>
       <p class="eyebrow">РЕГИСТРАЦИЯ</p>
       <h1>Оставь контакт для связи</h1>
-      <p class="intro">Укажи Telegram username или номер WhatsApp — достаточно одного контакта.</p>
+      <p class="intro">Укажи почту и мессенджер — по ним раздаём плюшки и доступ к бесплатному API.</p>
 
       <form id="registration-form" novalidate>
         <label for="platform">Способ связи</label>
@@ -33,6 +33,17 @@
           required
         >
 
+        <label for="email">Почта</label>
+        <input
+          id="email"
+          name="email"
+          type="email"
+          placeholder="name@example.com"
+          autocomplete="email"
+          maxlength="254"
+          required
+        >
+
         <div class="trap" aria-hidden="true">
           <label for="website">Оставь это поле пустым</label>
           <input id="website" name="website" tabindex="-1" autocomplete="off">
@@ -41,8 +52,8 @@
         <label class="consent">
           <input type="checkbox" name="consent" value="yes" required>
           <span>
-            Согласен(на), что выбранный контакт будет сохранён на сервере
-            для связи по этой заявке. Пароли и API-ключи сюда не вводить.
+            Согласен(на), что почта и выбранный контакт будут сохранены на сервере
+            для раздачи бонусов и бесплатного API. Пароли и API-ключи сюда не вводить.
           </span>
         </label>
 

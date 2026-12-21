@@ -3,6 +3,7 @@
 const form = document.querySelector("#registration-form");
 const platform = document.querySelector("#platform");
 const contact = document.querySelector("#contact");
+const email = document.querySelector("#email");
 const label = document.querySelector("#contact-label");
 const result = document.querySelector("#result");
 const button = document.querySelector("#submit-button");
@@ -17,6 +18,13 @@ function updateContactHint() {
 
 platform.addEventListener("change", updateContactHint);
 updateContactHint();
+
+email.addEventListener("input", () => {
+  if (result.classList.contains("error") && email.value.trim()) {
+    result.textContent = "";
+    result.classList.remove("error");
+  }
+});
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
