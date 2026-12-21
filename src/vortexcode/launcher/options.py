@@ -17,6 +17,7 @@ class LaunchOptions:
     colab_url: str | None = None
     model_name: str | None = None
     attachments: list[str] = field(default_factory=list)
+    legacy_ui: bool = False
 
     @classmethod
     def from_args(cls, args: object) -> "LaunchOptions":
@@ -28,4 +29,5 @@ class LaunchOptions:
             colab_url=getattr(args, "colab_url", None),
             model_name=getattr(args, "model", None),
             attachments=list(getattr(args, "attach", []) or []),
+            legacy_ui=bool(getattr(args, "legacy_ui", False)),
         )

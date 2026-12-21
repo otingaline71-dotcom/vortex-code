@@ -344,6 +344,69 @@ class AIModelCenter:
             return None, str(exc), runtime_missing
         return provider, "", runtime_missing
 
+    def _reasoning_profile_key(
+        self,
+        model_id: str | None = None,
+        model: RegisteredModel | None = None,
+    ) -> str:
+        key = str(model_id or "")
+        if key.startswith("pool:"):
+            return key
+        selected = model
+        if selected is None and key:
+            selected = self.registry.get(key)
+        if selected is None and not key:
+            selected = self.resolve_active_model()
+        if selected is not None:
+            if selected.source == "free-router":
+                try:
+                    from vortexcode.bridge.free_llm_router import get_free_router
+
+                    preferred = get_free_router().get_preferred_model()
+                    if preferred and preferred != "auto":
+                        return f"pool:{preferred}"
+                except Exception:
+                    pass
+            return str(selected.id)
+        return key
+
+    def model_reasoning_level(
+        self,
+        model_id: str | None = None,
+        *,
+        model: RegisteredModel | None = None,
+        settings: CenterSettings | None = None,
+    ) -> str:
+        settings = settings or self.settings_store.load()
+        profile_key = self._reasoning_profile_key(model_id, model)
+        profiles = settings.extra.get("model_reasoning_levels", {})
+        if isinstance(profiles, dict):
+            level = str(profiles.get(profile_key, "")).lower()
+            if level in ("off", "low", "medium", "high"):
+                return level
+        return settings.generation.reasoning_level
+
+    def set_model_reasoning_level(self, model_id: str, level: str) -> dict[str, str]:
+        level = str(level or "").strip().lower()
+        if level not in ("off", "low", "medium", "high"):
+            raise ValueError("Уровень рассуждений: off, low, medium или high.")
+        profile_key = self._reasoning_profile_key(model_id)
+        if not profile_key:
+            raise ValueError("Сначала выберите модель.")
+        settings = self.settings_store.load()
+        profiles = settings.extra.get("model_reasoning_levels", {})
+        profiles = dict(profiles) if isinstance(profiles, dict) else {}
+        profiles[profile_key] = level
+        self.settings = self.settings_store.update(
+            {"model_reasoning_levels": profiles}
+        )
+        self.add_event(
+            "settings",
+            f"Уровень рассуждений {level} сохранён для {profile_key}.",
+            "info",
+        )
+        return {"model_id": profile_key, "reasoning_level": level}
+
     def chat(self, messages: list[dict[str, Any]], model_id: str | None = None, **params: Any) -> dict[str, Any]:
         model = self.registry.get(model_id) if model_id else self.resolve_active_model()
         if model is None:
@@ -358,7 +421,10 @@ class AIModelCenter:
             "temperature": params.get("temperature", settings.generation.temperature),
             "top_p": params.get("top_p", settings.generation.top_p),
             "max_tokens": params.get("max_tokens", settings.generation.max_tokens),
-            "reasoning_level": params.get("reasoning_level", settings.generation.reasoning_level),
+            "reasoning_level": params.get(
+                "reasoning_level",
+                self.model_reasoning_level(model.id, model=model, settings=settings),
+            ),
         }
         try:
             messages = self._apply_reasoning_level(messages, call_params["reasoning_level"])
@@ -511,7 +577,10 @@ class AIModelCenter:
             "temperature": params.get("temperature", settings.generation.temperature),
             "top_p": params.get("top_p", settings.generation.top_p),
             "max_tokens": params.get("max_tokens", settings.generation.max_tokens),
-            "reasoning_level": params.get("reasoning_level", settings.generation.reasoning_level),
+            "reasoning_level": params.get(
+                "reasoning_level",
+                self.model_reasoning_level(model.id, model=model, settings=settings),
+            ),
         }
         try:
             messages = self._apply_reasoning_level(messages, call_params["reasoning_level"])

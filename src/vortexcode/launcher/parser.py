@@ -83,6 +83,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip the interactive OS picker and auto-detect the OS",
     )
     parser.add_argument(
+        "--legacy-ui",
+        action="store_true",
+        help="Use the classic prompt_toolkit shell instead of the Textual workspace",
+    )
+    parser.add_argument(
         "--fast",
         action="store_true",
         help="Fast boot: skip the long animation (alias of --quick)",

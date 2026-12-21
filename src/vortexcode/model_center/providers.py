@@ -19,6 +19,7 @@ import os
 import stat
 import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +37,7 @@ from . import paths
 
 KEYRING_SERVICE = "vortexcode.model-center"
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
+_OPENCODE_SESSION_LOCAL = threading.local()
 
 
 class ProviderError(RuntimeError):
@@ -196,6 +198,12 @@ class OpenAICompatProvider(AIModelProvider):
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        if "opencode.ai/inference/go/" in (self.endpoint or "").lower():
+            session_id = getattr(_OPENCODE_SESSION_LOCAL, "session_id", "")
+            if not session_id:
+                session_id = f"ses_{uuid.uuid4().hex}"
+                _OPENCODE_SESSION_LOCAL.session_id = session_id
+            headers["x-opencode-session"] = session_id
         return headers
 
     def _payload(self, messages: list[dict[str, Any]], params: dict[str, Any], stream: bool) -> dict[str, Any]:
@@ -261,6 +269,7 @@ class OpenAICompatProvider(AIModelProvider):
                     json=payload,
                     timeout=self.timeout,
                 )
+                response.encoding = "utf-8"
                 body = response.text
                 self._raise_for_status(response, body)
                 data = response.json()
@@ -316,6 +325,7 @@ class OpenAICompatProvider(AIModelProvider):
             timeout=timeout,
             stream=True,
         ) as response:
+            response.encoding = "utf-8"
             if response.status_code >= 400:
                 self._raise_for_status(response, response.text)
             content_type = (response.headers.get("Content-Type") or "").lower()
@@ -331,9 +341,13 @@ class OpenAICompatProvider(AIModelProvider):
                     if text:
                         yield str(text)
                 return
-            for raw_line in response.iter_lines(decode_unicode=True):
+            for raw_line in response.iter_lines(decode_unicode=False):
                 if not raw_line:
                     continue
+                if isinstance(raw_line, bytes):
+                    # SSE is UTF-8: decoding as Latin-1 (requests' default when
+                    # the response has no charset) breaks Cyrillic replies.
+                    raw_line = raw_line.decode("utf-8", errors="replace")
                 line = raw_line.strip()
                 if not line.startswith("data:"):
                     continue

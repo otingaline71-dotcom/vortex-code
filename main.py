@@ -59,6 +59,7 @@ REQUIRED_MODULES = (
     "fastapi",
     "uvicorn",
     "prompt_toolkit",
+    "textual",
 )
 _GLOBAL_FLAGS = {"--quick", "--fast", "--no-boot", "--no-animation", "--auto-os"}
 _BOOT_COMMANDS = {"boot", "fastfetch"}

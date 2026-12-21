@@ -48,6 +48,7 @@ REQUIRED_MODULES = (
     "fastapi",
     "uvicorn",
     "prompt_toolkit",
+    "textual",
 )
 LAUNCHER_FLAGS = {"--reinstall", "--vx-reinstall", "--fresh", "--bootstrap-only"}
 

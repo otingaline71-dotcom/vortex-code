@@ -1,32 +1,46 @@
-# Virtual environments
-.venv/
-.venv.broken-*/
-venv/
-ENV/
-env/
+# Local credentials and environment files
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+.opencode/auth.json
+**/.opencode/auth.json
+auth.json
+**/auth.json
+**/opencode-auth.json
+**/credentials.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.bak
+*.bak-*
+id_rsa
+id_ed25519
 
-# Python caches & build artifacts
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.eggs/
-build/
-dist/
-
-# VortexCode runtime state, logs & user data
+# Local memory, logs, attachments, and trajectories
 .vortex_memory/
 .vortex_attachments/
 .vortex_verify/
+.vscode/
+vortex_mem.db
+ai_memory.json
 trajectories/
+logs/
 
-# Archives & OS metadata
-*.zip
-.DS_Store
-Thumbs.db
+# Python and build artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
 .pytest_cache/
-VortexCode-Release.zip
-создай/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
 
-# Local safety backups
-*.bak
+# OS/editor files
+.DS_Store

@@ -129,14 +129,49 @@ class ShellService:
         self.options = options
 
     def run(self, runtime: Any | None = None) -> None:
-        from vortexcode.run.run_shell import run_interactive_shell
+        import os
+        import sys
 
-        run_interactive_shell(
+        def run_legacy_shell() -> None:
+            from vortexcode.run.run_shell import run_interactive_shell
+
+            run_interactive_shell(
+                workspace_dir=self.options.workspace_dir,
+                port=self.options.port,
+                initial_mode=str(getattr(runtime, "harness_mode", self.options.mode)),
+                colab_url=self.options.colab_url,
+                model_name=self.options.model_name,
+                attachments=self.options.attachments,
+                runtime=runtime,
+            )
+
+        legacy_requested = self.options.legacy_ui or os.environ.get(
+            "VORTEX_LEGACY_TUI", ""
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        interactive_terminal = bool(
+            getattr(sys.stdin, "isatty", lambda: False)()
+            and getattr(sys.stdout, "isatty", lambda: False)()
+        )
+        if legacy_requested or not interactive_terminal or runtime is None:
+            run_legacy_shell()
+            return
+
+        try:
+            from vortexcode.run.textual_shell import VortexTextualApp
+        except Exception as exc:
+            print(
+                f"[VortexCode] Textual UI недоступен ({exc}); запускаю классическую оболочку.",
+                file=sys.stderr,
+            )
+            run_legacy_shell()
+            return
+
+        app = VortexTextualApp(
+            runtime,
             workspace_dir=self.options.workspace_dir,
             port=self.options.port,
             initial_mode=self.options.mode,
-            colab_url=self.options.colab_url,
-            model_name=self.options.model_name,
-            attachments=self.options.attachments,
-            runtime=runtime,
         )
+        result = app.run()
+        if result == "legacy":
+            run_legacy_shell()
