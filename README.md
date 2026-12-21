@@ -86,6 +86,28 @@ python3 main.py --no-boot         # сразу оболочка, без boot/к�
 
 Windows: двойной клик по `START_VORTEX.cmd` (или `vortex.cmd`).
 
+### Команда `vortexcode` в системе (кроссплатформенно)
+
+Чтобы в любом терминале набрать `vortexcode` и сразу получить интерактивный
+CLI с полноэкранным Textual-TUI (запускается по умолчанию; классическая
+оболочка — `--legacy-ui` или F12):
+
+```bash
+# Linux / macOS (из корня проекта):
+bash install_vortexcode.sh
+```
+
+```bat
+rem Windows (из корня проекта, один раз):
+install_vortexcode.cmd
+```
+
+Скрипты ставят пользовательский ярлык команды: `~/.local/bin/vortexcode`
+(Linux/macOS; проверь, что каталог в PATH) и
+`%LOCALAPPDATA%\Microsoft\WindowsApps\vortexcode.cmd` (Windows, уже в PATH —
+открой НОВОЕ окно терминала). Ссылка указывает на `VortexCode.py` в папке
+проекта, поэтому перенесёшь проект — просто запусти установщик заново.
+
 Поддерживаются **Windows 10+, Linux и macOS**: каталог `Desktop`/`Рабочий стол`,
 путь к `.venv`, clipboard, пейджер и песочница определяются автоматически,
 без жёстко прописанных путей. Кросс-платформенная матрица тестов —

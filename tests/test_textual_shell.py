@@ -15,14 +15,48 @@ from vortexcode.run.textual_shell import VortexTextualApp
 
 
 class _Memory:
+    def __init__(self) -> None:
+        self.switched: list[str] = []
+        self.chats = [
+            {
+                "num": 2,
+                "id": "chat_2",
+                "title": "Second session",
+                "turns": 4,
+                "files": 2,
+                "updated_at": "2026-12-22 10:00:00",
+                "last_preview": "latest task",
+                "active": True,
+            },
+            {
+                "num": 1,
+                "id": "chat_1",
+                "title": "First chat",
+                "turns": 2,
+                "files": 1,
+                "updated_at": "2026-12-21 09:00:00",
+                "last_preview": "hello",
+                "active": False,
+            },
+        ]
+
     def get_summary_stats(self) -> dict[str, object]:
         return {
-            "chat_num": 1,
-            "chat_title": "Test chat",
-            "turns": 2,
+            "chat_num": 2,
+            "chat_title": "Second session",
+            "turns": 4,
             "pinned_files": [],
             "recent_turns": [],
         }
+
+    def list_chats(self) -> list[dict[str, object]]:
+        return list(self.chats)
+
+    def switch_chat(self, target: str) -> dict[str, object]:
+        self.switched.append(target)
+        for chat in self.chats:
+            chat["active"] = chat["id"] == target
+        return {"chat_num": 1, "chat_title": "First chat"}
 
 
 class _Registry:
@@ -176,6 +210,32 @@ def test_model_activation_button_is_visible_and_activates_selected_model(
             assert str(button.label) == "Активировать модель"
             await pilot.click("#activate-model")
             assert center.registry.active_model_id == "model-test"
+
+    asyncio.run(exercise())
+
+
+def test_sessions_panel_lists_chats_and_switches_on_row_select(
+    tmp_path: Path,
+) -> None:
+    memory = _Memory()
+    runtime = _runtime(tmp_path / "workspace")
+    runtime.env.memory = memory
+    app = VortexTextualApp(
+        runtime,
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)):
+            table = app.query_one("#session-table", DataTable)
+            assert table.row_count == 2
+            app._on_session_row_selected(
+                SimpleNamespace(row_key=SimpleNamespace(value="chat_1"))
+            )
+            assert memory.switched == ["chat_1"]
+            refreshed = app.runtime.env.memory.list_chats()
+            assert refreshed[1]["active"] is True
 
     asyncio.run(exercise())
 

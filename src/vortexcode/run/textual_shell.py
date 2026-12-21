@@ -366,6 +366,13 @@ class VortexTextualApp(App[str | None]):
         text-style: bold;
     }
 
+    #session-table {
+        height: 9;
+        margin: 1 0;
+        border: round #313244;
+        background: #181825;
+    }
+
     #model-table {
         height: 12;
         margin: 1 0;
@@ -458,6 +465,8 @@ class VortexTextualApp(App[str | None]):
 
             with ContentSwitcher(id="pages", initial="page-overview"):
                 with VerticalScroll(id="page-overview", classes="page"):
+                    yield Static("СЕССИИ И ФАЙЛЫ", classes="page-title")
+                    yield DataTable(id="session-table", cursor_type="row")
                     with Vertical(id="hero"):
                         yield Static("Создавай. Проверяй. Запускай.", id="hero-title")
                         yield Static(
@@ -693,6 +702,7 @@ class VortexTextualApp(App[str | None]):
             return "Бесплатный пул моделей · авто"
 
     def _refresh_overview(self) -> None:
+        self._refresh_sessions()
         env = getattr(self.runtime, "env", None)
         workspace = getattr(env, "workspace_dir", self.workspace_dir)
         try:
@@ -735,6 +745,50 @@ class VortexTextualApp(App[str | None]):
                 style="#a6adc8",
             )
         )
+
+    def _refresh_sessions(self) -> None:
+        table = self.query_one("#session-table", DataTable)
+        table.clear(columns=True)
+        table.add_columns(
+            "#",
+            "ЧАТ",
+            "СТАТУС",
+            "ОБНОВЛЁН",
+            "СООБЩ.",
+            "ФАЙЛЫ",
+            "ПОСЛЕДНЕЕ СООБЩЕНИЕ",
+        )
+        try:
+            chats = list(self.runtime.env.memory.list_chats())
+        except Exception:
+            chats = []
+        for chat in chats[:200]:
+            num = int(chat.get("num", 0) or 0)
+            status = "активная" if chat.get("active") else ("первый" if num == 1 else "")
+            table.add_row(
+                str(num),
+                str(chat.get("title", "")),
+                status,
+                str(chat.get("updated_at", "")),
+                str(chat.get("turns", 0)),
+                str(chat.get("files", 0)),
+                str(chat.get("last_preview", "")),
+                key=str(chat.get("id", "")),
+            )
+
+    @on(DataTable.RowSelected, "#session-table")
+    def _on_session_row_selected(self, event: DataTable.RowSelected) -> None:
+        chat_id = str(event.row_key.value or "")
+        if not chat_id:
+            return
+        try:
+            stats = self.runtime.env.memory.switch_chat(chat_id)
+        except Exception as exc:
+            self.notify(redact_secrets(str(exc)), severity="error")
+            return
+        title = str(stats.get("chat_title") or chat_id)
+        self.notify(f"Активный чат: #{stats.get('chat_num', '?')} · {title}", severity="information")
+        self._refresh_overview()
 
     def _refresh_models(self) -> None:
         table = self.query_one("#model-table", DataTable)
