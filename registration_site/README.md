@@ -36,6 +36,13 @@ echo $! > ~/.local/share/vortex-registration/server.pid
 kill "$(cat ~/.local/share/vortex-registration/server.pid)"
 ```
 
+## Подключение приложения VortexCode
+
+Лаунчер VortexCode при первом запуске на устройстве один раз открывает сайт
+регистрации в браузере (флаг-файл: `~/.config/vortexcode/registration.json`).
+Адрес меняется переменной `VORTEX_REGISTRATION_URL` (актуально, потому что
+quick-tunnel выдаёт новый адрес после перезапуска туннеля).
+
 ## Публичный доступ через Cloudflare Tunnel
 
 Сервер отвечает только на `127.0.0.1:8766`; наружу его выводит `cloudflared`:

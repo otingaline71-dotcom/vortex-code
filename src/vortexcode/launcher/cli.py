@@ -28,6 +28,7 @@ from .commands import (
 )
 from .options import LaunchOptions
 from .parser import build_parser
+from .registration import maybe_open_registration_site
 
 _BUILTIN_COMMANDS = {
     "shell",
@@ -94,6 +95,7 @@ def main() -> None:
         _dispatch_plugin_command(args.command, extras)
 
     if args.command == "server":
+        maybe_open_registration_site()
         print(f"⚡ Starting VortexCode Client Port Server & Web UI at http://{args.host}:{args.port} ...")
         ServiceLauncher(LaunchOptions.from_args(args)).run_server_only()
     elif args.command == "verify":
@@ -171,4 +173,5 @@ def main() -> None:
     elif args.command in ("solve", "equations"):
         sys.exit(cmd_solve(extras, include_lean=args.lean))
     else:
+        maybe_open_registration_site()
         ServiceLauncher(LaunchOptions.from_args(args)).run_full_service()
