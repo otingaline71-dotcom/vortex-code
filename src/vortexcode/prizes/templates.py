@@ -105,9 +105,9 @@ def render_win_page(key: str, coupon_id: str = "") -> str:
     return _layout("Аарон АИ — Выигрыш", "Страница 2 из 2 · Выигрыш", content, script)
 
 
-def render_error_page(message: str) -> str:
-    content = f"""<h1>Не получилось открыть выигрыш</h1>
+def render_error_page(message: str, title: str = "Не получилось открыть выигрыш") -> str:
+    content = f"""<h1>{escape(title)}</h1>
 <p class="err">{escape(message)}</p>
 <a class="btn" href="/">Получить новый купон</a>
 <div class="footer">Аарон АИ · призовая страница</div>"""
-    return _layout("Аарон АИ — Купон недействителен", "Купон недействителен", content)
+    return _layout(f"Аарон АИ — {title}", "Купон недействителен", content)

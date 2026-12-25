@@ -171,11 +171,27 @@ def activate_prize_key(center: Any, key: str, *, require_issued: bool = True) ->
                 "Ключ не выдан страницей выигрыша. В поле «Призовые ключи» можно вставить "
                 "только «мой фирменный ключ», полученный на странице выигрыша."
             )
+        if check_issue.get("activated"):
+            raise ValueError(
+                "Этот призовой ключ уже был использован. Каждый ключ работает только один раз."
+            )
 
     check = _validate_with_provider(clean)
     if not check.get("ok"):
         reason = sanitize_brand_text(str(check.get("error") or "ключ отклонён"))
         raise ValueError(f"Ключ не прошёл проверку «{BRAND_NAME}»: {reason[:300]}")
+
+    if require_issued:
+        consume = prize_store.consume_issued_key(clean)
+        if not consume.get("ok"):
+            if consume.get("already_used"):
+                raise ValueError(
+                    "Этот призовой ключ уже был использован. Каждый ключ работает только один раз."
+                )
+            raise ValueError(
+                "Не удалось подтвердить использование призового ключа: "
+                + sanitize_brand_text(str(consume.get("error") or "сервис недоступен"))
+            )
 
     ensure_aaron_model(center)
     center.key_manager.set_key(AARON_KEY_ALIAS, clean)
@@ -212,7 +228,6 @@ def activate_prize_key(center: Any, key: str, *, require_issued: bool = True) ->
     mcp["errors"] = [sanitize_brand_text(str(item))[:300] for item in (mcp.get("errors") or [])]
 
     center.set_active_model(AARON_MODEL_ID)
-    prize_store.mark_key_activated(clean)
 
     mcp_note = (
         f"MCP подключён: серверов {mcp.get('connected', 0)}, инструментов {len(mcp.get('tools') or [])}"

@@ -1,4 +1,4 @@
-"""Persistent store for prize coupons and issued key digests (shared by web and app)."""
+"""Persistent store for prize coupons, devices and issued key digests."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from vortexcode import REPO_ROOT
 
 _LOCK = threading.RLock()
 DEFAULT_COUPON_TTL = 600.0
+MAX_COUPONS_PER_HOUR = 5
 
 
 def prize_db_path() -> Path:
@@ -133,7 +134,8 @@ def ensure_schema() -> None:
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL,
                     claimed_at REAL,
-                    issued_key_hash TEXT NOT NULL DEFAULT ''
+                    issued_key_hash TEXT NOT NULL DEFAULT '',
+                    device_id TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS issued_keys (
                     key_hash TEXT PRIMARY KEY,
@@ -141,19 +143,204 @@ def ensure_schema() -> None:
                     issued_at REAL NOT NULL,
                     activated_at REAL
                 );
+                CREATE TABLE IF NOT EXISTS devices (
+                    id TEXT PRIMARY KEY,
+                    fingerprint TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    last_seen_at REAL NOT NULL,
+                    last_coupon_at REAL NOT NULL DEFAULT 0,
+                    coupon_count INTEGER NOT NULL DEFAULT 0,
+                    key_issued INTEGER NOT NULL DEFAULT 0,
+                    blocked INTEGER NOT NULL DEFAULT 0,
+                    blocked_reason TEXT NOT NULL DEFAULT ''
+                );
                 CREATE INDEX IF NOT EXISTS idx_issued_coupon ON issued_keys(coupon_id);
+                CREATE INDEX IF NOT EXISTS idx_devices_fingerprint ON devices(fingerprint);
                 """
             )
-            columns = {row[1] for row in con.execute("PRAGMA table_info(coupons)")}
-            if "issued_key_hash" not in columns:
-                con.execute(
-                    "ALTER TABLE coupons ADD COLUMN issued_key_hash TEXT NOT NULL DEFAULT ''"
-                )
+            coupon_cols = {row[1] for row in con.execute("PRAGMA table_info(coupons)")}
+            if "issued_key_hash" not in coupon_cols:
+                con.execute("ALTER TABLE coupons ADD COLUMN issued_key_hash TEXT NOT NULL DEFAULT ''")
+            if "device_id" not in coupon_cols:
+                con.execute("ALTER TABLE coupons ADD COLUMN device_id TEXT NOT NULL DEFAULT ''")
         finally:
             con.close()
 
 
-def create_coupon(ttl_seconds: float = DEFAULT_COUPON_TTL) -> str:
+# --------------------------------------------------------------------- devices
+def get_device(device_id: str) -> dict[str, Any] | None:
+    clean = (device_id or "").strip()
+    if not clean:
+        return None
+    with _LOCK:
+        con = _connect(create=False)
+        if con is None:
+            return None
+        try:
+            row = con.execute("SELECT * FROM devices WHERE id = ? LIMIT 1", (clean,)).fetchone()
+            return dict(row) if row else None
+        except sqlite3.Error:
+            return None
+        finally:
+            con.close()
+
+
+def get_device_by_fingerprint(fingerprint: str) -> dict[str, Any] | None:
+    clean = (fingerprint or "").strip()
+    if not clean:
+        return None
+    with _LOCK:
+        con = _connect(create=False)
+        if con is None:
+            return None
+        try:
+            row = con.execute(
+                "SELECT * FROM devices WHERE fingerprint = ? "
+                "ORDER BY blocked DESC, key_issued DESC, last_seen_at DESC LIMIT 1",
+                (clean,),
+            ).fetchone()
+            return dict(row) if row else None
+        except sqlite3.Error:
+            return None
+        finally:
+            con.close()
+
+
+def create_device(device_id: str, fingerprint: str = "") -> dict[str, Any]:
+    ensure_schema()
+    now = time.time()
+    clean_id = (device_id or "").strip() or f"dev_{secrets.token_urlsafe(18)}"
+    with _LOCK:
+        con = _connect(create=True)
+        assert con is not None
+        try:
+            con.execute(
+                "INSERT OR IGNORE INTO devices(id, fingerprint, created_at, last_seen_at) VALUES (?, ?, ?, ?)",
+                (clean_id, (fingerprint or "")[:128], now, now),
+            )
+            row = con.execute("SELECT * FROM devices WHERE id = ? LIMIT 1", (clean_id,)).fetchone()
+            if row is not None and fingerprint and not row["fingerprint"]:
+                con.execute("UPDATE devices SET fingerprint = ? WHERE id = ?", (fingerprint[:128], clean_id))
+                row = con.execute("SELECT * FROM devices WHERE id = ? LIMIT 1", (clean_id,)).fetchone()
+            return dict(row) if row else {
+                "id": clean_id,
+                "fingerprint": fingerprint[:128],
+                "created_at": now,
+                "last_seen_at": now,
+                "last_coupon_at": 0.0,
+                "coupon_count": 0,
+                "key_issued": 0,
+                "blocked": 0,
+                "blocked_reason": "",
+            }
+        finally:
+            con.close()
+
+
+def touch_device(device_id: str) -> None:
+    clean = (device_id or "").strip()
+    if not clean:
+        return
+    with _LOCK:
+        con = _connect(create=False)
+        if con is None:
+            return
+        try:
+            con.execute("UPDATE devices SET last_seen_at = ? WHERE id = ?", (time.time(), clean))
+        except sqlite3.Error:
+            pass
+        finally:
+            con.close()
+
+
+def device_blocked(device: dict[str, Any] | None) -> tuple[bool, str]:
+    if not device:
+        return False, ""
+    if int(device.get("key_issued") or 0) > 0:
+        return True, "Призовой ключ уже выдан на это устройство. Повторное получение недоступно."
+    if int(device.get("blocked") or 0) > 0:
+        reason = str(device.get("blocked_reason") or "").strip()
+        if reason == "too_many_coupons":
+            return True, "Слишком много запросов купонов с этого устройства. Устройство заблокировано."
+        return True, "Устройство заблокировано для получения призовых купонов."
+    return False, ""
+
+
+def register_coupon_for_device(device_id: str, limit_per_hour: int = MAX_COUPONS_PER_HOUR) -> dict[str, Any]:
+    """Count a new coupon for a device and block it when the hourly limit is exceeded."""
+
+    clean = (device_id or "").strip()
+    if not clean:
+        return {"allowed": True}
+    now = time.time()
+    window = now - 3600.0
+    with _LOCK:
+        con = _connect(create=False)
+        if con is None:
+            return {"allowed": True}
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT * FROM devices WHERE id = ? LIMIT 1", (clean,)).fetchone()
+            if row is None:
+                con.execute("ROLLBACK")
+                return {"allowed": True}
+            blocked, reason = device_blocked(dict(row))
+            if blocked:
+                con.execute("ROLLBACK")
+                return {"allowed": False, "blocked": True, "reason": reason}
+            recent = con.execute(
+                "SELECT COUNT(*) AS n FROM coupons WHERE device_id = ? AND created_at >= ?",
+                (clean, window),
+            ).fetchone()["n"]
+            if int(recent) >= max(1, int(limit_per_hour)):
+                con.execute(
+                    "UPDATE devices SET blocked = 1, blocked_reason = 'too_many_coupons' WHERE id = ?",
+                    (clean,),
+                )
+                con.execute("COMMIT")
+                return {
+                    "allowed": False,
+                    "blocked": True,
+                    "reason": "Слишком много запросов купонов с этого устройства. Устройство заблокировано.",
+                }
+            con.execute(
+                "UPDATE devices SET coupon_count = coupon_count + 1, last_coupon_at = ?, last_seen_at = ? WHERE id = ?",
+                (now, now, clean),
+            )
+            con.execute("COMMIT")
+            return {"allowed": True, "blocked": False, "reason": ""}
+        except Exception:
+            try:
+                con.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            return {"allowed": True, "blocked": False, "reason": ""}
+        finally:
+            con.close()
+
+
+def mark_device_key_issued(device_id: str) -> None:
+    clean = (device_id or "").strip()
+    if not clean:
+        return
+    now = time.time()
+    with _LOCK:
+        con = _connect(create=False)
+        if con is None:
+            return
+        try:
+            con.execute(
+                "UPDATE devices SET key_issued = 1, blocked = 1, blocked_reason = 'key_issued', last_seen_at = ? WHERE id = ?",
+                (now, clean),
+            )
+        except sqlite3.Error:
+            pass
+        finally:
+            con.close()
+
+
+# --------------------------------------------------------------------- coupons
+def create_coupon(ttl_seconds: float = DEFAULT_COUPON_TTL, device_id: str = "") -> str:
     ensure_schema()
     now = time.time()
     ttl = max(30.0, min(float(ttl_seconds or DEFAULT_COUPON_TTL), 3600.0))
@@ -168,8 +355,8 @@ def create_coupon(ttl_seconds: float = DEFAULT_COUPON_TTL) -> str:
                 (now - 3600.0,),
             )
             con.execute(
-                "INSERT INTO coupons(id, created_at, expires_at) VALUES (?, ?, ?)",
-                (coupon_id, now, now + ttl),
+                "INSERT INTO coupons(id, created_at, expires_at, device_id) VALUES (?, ?, ?, ?)",
+                (coupon_id, now, now + ttl, (device_id or "")[:128]),
             )
             con.execute("COMMIT")
         except Exception:
@@ -183,8 +370,8 @@ def create_coupon(ttl_seconds: float = DEFAULT_COUPON_TTL) -> str:
     return coupon_id
 
 
-def claim_coupon(coupon_id: str) -> dict[str, Any]:
-    """Consume a one-time coupon. Returns ``{ok, error}``."""
+def claim_coupon(coupon_id: str, device_id: str | None = None) -> dict[str, Any]:
+    """Consume a one-time coupon. Returns ``{ok, error, device_id}``."""
 
     clean_id = (coupon_id or "").strip()
     if not clean_id:
@@ -197,12 +384,16 @@ def claim_coupon(coupon_id: str) -> dict[str, Any]:
         try:
             con.execute("BEGIN IMMEDIATE")
             row = con.execute(
-                "SELECT created_at, expires_at, claimed_at FROM coupons WHERE id = ?",
+                "SELECT created_at, expires_at, claimed_at, device_id FROM coupons WHERE id = ?",
                 (clean_id,),
             ).fetchone()
             if row is None:
                 con.execute("ROLLBACK")
                 return {"ok": False, "error": "Купон не найден. Получите новый купон на странице выдачи."}
+            bound_device = str(row["device_id"] or "")
+            if device_id is not None and bound_device and bound_device != str(device_id):
+                con.execute("ROLLBACK")
+                return {"ok": False, "error": "Купон привязан к другому устройству."}
             if row["claimed_at"] is not None:
                 con.execute("ROLLBACK")
                 return {"ok": False, "error": "Этот купон уже использован. Получите новый купон."}
@@ -211,7 +402,7 @@ def claim_coupon(coupon_id: str) -> dict[str, Any]:
                 return {"ok": False, "error": "Срок действия купона истёк. Получите новый купон."}
             con.execute("UPDATE coupons SET claimed_at = ? WHERE id = ?", (now, clean_id))
             con.execute("COMMIT")
-            return {"ok": True}
+            return {"ok": True, "device_id": bound_device}
         except Exception:
             try:
                 con.execute("ROLLBACK")
@@ -222,6 +413,7 @@ def claim_coupon(coupon_id: str) -> dict[str, Any]:
             con.close()
 
 
+# ----------------------------------------------------------------- issued keys
 def record_issued_key(key: str, coupon_id: str = "setup") -> str:
     """Register a key digest as issued by the win page; returns the digest."""
 
@@ -256,24 +448,28 @@ def record_issued_key(key: str, coupon_id: str = "setup") -> str:
     return digest
 
 
-def is_issued_key(key: str) -> bool:
+def get_issued_key(key: str) -> dict[str, Any] | None:
     clean = (key or "").strip()
     if not clean:
-        return False
+        return None
     with _LOCK:
         con = _connect(create=False)
         if con is None:
-            return False
+            return None
         try:
             row = con.execute(
-                "SELECT 1 FROM issued_keys WHERE key_hash = ? LIMIT 1",
+                "SELECT key_hash, coupon_id, issued_at, activated_at FROM issued_keys WHERE key_hash = ? LIMIT 1",
                 (key_digest(clean),),
             ).fetchone()
-            return row is not None
+            return dict(row) if row else None
         except sqlite3.Error:
-            return False
+            return None
         finally:
             con.close()
+
+
+def is_issued_key(key: str) -> bool:
+    return get_issued_key(key) is not None
 
 
 def verify_issued_key(key: str, *, base_url: str | None = None, timeout: float = 8.0) -> dict[str, Any]:
@@ -281,13 +477,21 @@ def verify_issued_key(key: str, *, base_url: str | None = None, timeout: float =
 
     clean = (key or "").strip()
     if not clean:
-        return {"issued": False, "source": "none", "reachable": True, "error": "Пустой ключ."}
-    if is_issued_key(clean):
-        return {"issued": True, "source": "local", "reachable": True, "error": ""}
+        return {"issued": False, "activated": False, "source": "none", "reachable": True, "error": "Пустой ключ."}
+    local = get_issued_key(clean)
+    if local is not None:
+        return {
+            "issued": True,
+            "activated": local.get("activated_at") is not None,
+            "source": "local",
+            "reachable": True,
+            "error": "",
+        }
     base = (base_url or os.environ.get("VORTEX_PRIZE_VERIFY_URL") or coupon_url() or "").strip().rstrip("/")
     if not base:
         return {
             "issued": False,
+            "activated": False,
             "source": "none",
             "reachable": False,
             "error": "Страница выдачи купона не настроена (нет URL туннеля).",
@@ -301,12 +505,104 @@ def verify_issued_key(key: str, *, base_url: str | None = None, timeout: float =
         data = response.json()
         return {
             "issued": bool(isinstance(data, dict) and data.get("issued")),
+            "activated": bool(isinstance(data, dict) and data.get("activated")),
             "source": "remote",
             "reachable": True,
             "error": "",
         }
     except Exception as exc:
-        return {"issued": False, "source": "remote", "reachable": False, "error": str(exc)[:240]}
+        return {
+            "issued": False,
+            "activated": False,
+            "source": "remote",
+            "reachable": False,
+            "error": str(exc)[:240],
+        }
+
+
+def consume_issued_key(key: str, *, base_url: str | None = None, timeout: float = 8.0) -> dict[str, Any]:
+    """Atomically mark a prize key as used (only one activation is allowed)."""
+
+    clean = (key or "").strip()
+    if not clean:
+        return {"ok": False, "issued": False, "already_used": False, "source": "none", "reachable": True, "error": "Пустой ключ."}
+    digest = key_digest(clean)
+    with _LOCK:
+        con = _connect(create=False)
+        if con is not None:
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute(
+                    "SELECT activated_at FROM issued_keys WHERE key_hash = ? LIMIT 1",
+                    (digest,),
+                ).fetchone()
+                if row is not None:
+                    if row["activated_at"] is not None:
+                        con.execute("ROLLBACK")
+                        return {
+                            "ok": False,
+                            "issued": True,
+                            "already_used": True,
+                            "source": "local",
+                            "reachable": True,
+                            "error": "Ключ уже был использован.",
+                        }
+                    con.execute(
+                        "UPDATE issued_keys SET activated_at = ? WHERE key_hash = ? AND activated_at IS NULL",
+                        (time.time(), digest),
+                    )
+                    con.execute("COMMIT")
+                    return {
+                        "ok": True,
+                        "issued": True,
+                        "already_used": False,
+                        "source": "local",
+                        "reachable": True,
+                        "error": "",
+                    }
+                con.execute("ROLLBACK")
+            except sqlite3.Error:
+                try:
+                    con.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+            finally:
+                con.close()
+    base = (base_url or os.environ.get("VORTEX_PRIZE_VERIFY_URL") or coupon_url() or "").strip().rstrip("/")
+    if not base:
+        return {
+            "ok": False,
+            "issued": False,
+            "already_used": False,
+            "source": "none",
+            "reachable": False,
+            "error": "Страница выдачи купона не настроена (нет URL туннеля).",
+        }
+    url = base if base.endswith("/api/prize/activate") else base + "/api/prize/activate"
+    try:
+        import requests
+
+        response = requests.post(url, json={"hash": digest}, timeout=timeout)
+        response.raise_for_status()
+        data = response.json() if isinstance(response.json(), dict) else {}
+        ok = bool(data.get("ok"))
+        return {
+            "ok": ok,
+            "issued": bool(data.get("issued", True)),
+            "already_used": bool(data.get("already_used")),
+            "source": "remote",
+            "reachable": True,
+            "error": "" if ok else str(data.get("error") or "Ключ уже использован или не выдан."),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "issued": False,
+            "already_used": False,
+            "source": "remote",
+            "reachable": False,
+            "error": str(exc)[:240],
+        }
 
 
 def mark_key_activated(key: str) -> bool:
@@ -319,7 +615,7 @@ def mark_key_activated(key: str) -> bool:
             return False
         try:
             cur = con.execute(
-                "UPDATE issued_keys SET activated_at = ? WHERE key_hash = ?",
+                "UPDATE issued_keys SET activated_at = ? WHERE key_hash = ? AND activated_at IS NULL",
                 (time.time(), key_digest(clean)),
             )
             return cur.rowcount > 0
@@ -333,15 +629,24 @@ def prize_stats() -> dict[str, Any]:
     with _LOCK:
         con = _connect(create=False)
         if con is None:
-            return {"issued": 0, "activated": 0, "coupons": 0}
+            return {"issued": 0, "activated": 0, "coupons": 0, "blocked_devices": 0}
         try:
             issued = con.execute("SELECT COUNT(*) FROM issued_keys").fetchone()[0]
             activated = con.execute(
                 "SELECT COUNT(*) FROM issued_keys WHERE activated_at IS NOT NULL"
             ).fetchone()[0]
             coupons = con.execute("SELECT COUNT(*) FROM coupons").fetchone()[0]
-            return {"issued": int(issued), "activated": int(activated), "coupons": int(coupons)}
+            try:
+                blocked = con.execute("SELECT COUNT(*) FROM devices WHERE blocked = 1").fetchone()[0]
+            except sqlite3.Error:
+                blocked = 0
+            return {
+                "issued": int(issued),
+                "activated": int(activated),
+                "coupons": int(coupons),
+                "blocked_devices": int(blocked),
+            }
         except sqlite3.Error:
-            return {"issued": 0, "activated": 0, "coupons": 0}
+            return {"issued": 0, "activated": 0, "coupons": 0, "blocked_devices": 0}
         finally:
             con.close()

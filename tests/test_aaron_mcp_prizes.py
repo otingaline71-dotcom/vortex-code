@@ -71,6 +71,7 @@ def test_prize_activation_requires_issued_key_and_brands_state(monkeypatch, tmp_
             center.activate_prize_key(unknown)
         assert calls == []
 
+        expected_calls = len(calls)
         result = center.activate_prize_key(key)
         assert result["ok"] is True
         assert result["brand"] == "Аарон АИ"
@@ -79,6 +80,11 @@ def test_prize_activation_requires_issued_key_and_brands_state(monkeypatch, tmp_
         assert center.registry.active_model_id == "aaron:main"
         assert center.key_manager.get_key("aaron") == key
         assert store.prize_stats()["activated"] >= 1
+        assert len(calls) == expected_calls + 1
+        # Each issued key can be activated only once.
+        with pytest.raises(ValueError, match="уже был использован"):
+            center.activate_prize_key(key)
+        assert len(calls) == expected_calls + 1
 
         state = center.state()
         public_blob = json.dumps({"aaron": state["aaron"], "active": state["active_model"]}, ensure_ascii=False)
@@ -107,20 +113,32 @@ def test_prize_activation_accepts_key_verified_by_hosted_coupon_service(monkeypa
     monkeypatch.setattr(aaron_service, "_validate_with_provider", lambda value: {"ok": True, "latency_ms": 4.0})
 
     class FakeResponse:
-        def __init__(self, issued):
-            self._issued = issued
+        def __init__(self, payload):
+            self._payload = payload
 
         def raise_for_status(self):
             return None
 
         def json(self):
-            return {"issued": self._issued}
+            return self._payload
 
     seen = []
+    used = {"flag": False}
 
     def fake_post(url, json=None, timeout=None):
         seen.append(url)
-        return FakeResponse(json.get("hash") == store.key_digest(key))
+        digest = json.get("hash") if isinstance(json, dict) else ""
+        matches = digest == store.key_digest(key)
+        if url.endswith("/api/prize/verify"):
+            return FakeResponse({"issued": matches, "activated": matches and used["flag"]})
+        if url.endswith("/api/prize/activate"):
+            if not matches:
+                return FakeResponse({"ok": False, "issued": False, "already_used": False})
+            if used["flag"]:
+                return FakeResponse({"ok": False, "issued": True, "already_used": True})
+            used["flag"] = True
+            return FakeResponse({"ok": True, "issued": True, "already_used": False})
+        return FakeResponse({})
 
     monkeypatch.setattr("requests.post", fake_post)
     reset_center_for_tests()
@@ -128,7 +146,10 @@ def test_prize_activation_accepts_key_verified_by_hosted_coupon_service(monkeypa
         center = get_center()
         result = center.activate_prize_key(key)
         assert result["active"] is True
-        assert seen and seen[-1].endswith("/api/prize/verify")
+        assert seen and any(url.endswith("/api/prize/verify") for url in seen)
+        assert any(url.endswith("/api/prize/activate") for url in seen)
+        with pytest.raises(ValueError, match="уже был использован"):
+            center.activate_prize_key(key)
         with pytest.raises(ValueError, match="не выдан"):
             center.activate_prize_key("oc_sk_other_remote_key_123456")
     finally:
