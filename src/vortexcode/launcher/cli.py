@@ -15,6 +15,7 @@ from vortexcode.run.run_single import run_single_task
 from .bootstrap import ServiceLauncher
 from .commands import (
     cmd_doctor,
+    cmd_mcp,
     cmd_nlp,
     cmd_plugins,
     cmd_setup,
@@ -50,6 +51,7 @@ _BUILTIN_COMMANDS = {
     "wipe",
     "context",
     "model",
+    "mcp",
 }
 
 
@@ -130,6 +132,8 @@ def main() -> None:
         sys.exit(cmd_clean(extras))
     elif args.command == "model":
         sys.exit(cmd_model(extras))
+    elif args.command == "mcp":
+        sys.exit(cmd_mcp(extras))
     elif args.command == "context":
         sys.exit(cmd_context(extras))
     elif args.command in ("reset", "wipe"):

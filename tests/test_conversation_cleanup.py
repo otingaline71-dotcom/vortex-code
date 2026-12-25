@@ -26,8 +26,23 @@ from vortexcode.memory.context_memory import AIMemoryManager
 
 class TestConversationDetection(unittest.TestCase):
     def test_greetings_and_general_questions(self) -> None:
-        for text in ("привет", "Привет!", "как дела?", "что ты умеешь", "кто ты", "hello", "what can you do"):
+        for text in (
+            "привет", "Привет!", "приве", "прив", "здрасте", "как дела?",
+            "что ты умеешь", "кто ты", "hello", "what can you do",
+            "спасибо", "пока",
+        ):
             self.assertTrue(is_conversational_request(text), text)
+
+    def test_sandbox_test_on_directory_does_not_mark_failure(self) -> None:
+        env = VortexEnv(EnvironmentConfig(workspace_dir=Path(tempfile.mkdtemp())))
+        env.start()
+        try:
+            workdir = Path(tempfile.mkdtemp())
+            out = env.communicate(f'sandbox_test "{workdir}"')
+            self.assertIn("каталог", out.lower())
+            self.assertTrue(env.last_sandbox_passed)
+        finally:
+            env.close()
 
     def test_code_requests_are_not_conversational(self) -> None:
         for text in ("создай script.py", "напиши телеграм бота", "как создать файл?", "исправь код", "что такое python?"):

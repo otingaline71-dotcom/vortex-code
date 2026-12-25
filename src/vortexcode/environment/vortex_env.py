@@ -1216,6 +1216,69 @@ class VortexEnv:
             step = max(1, self.window_size - self.overlap)
             return self._render_window(center_line=max(1, self.current_line - step))
 
+        if cmd in ("mcp_list", "mcp_status"):
+            from vortexcode.mcp import get_mcp_manager
+
+            status = get_mcp_manager().status()
+            if not status.get("configured"):
+                return "MCP-серверы не настроены."
+            rows = [f"Настроено: {status['configured']} · подключено: {status['connected']}"]
+            for srv in status.get("servers", []):
+                state = "подключён" if srv.get("connected") else (srv.get("error") or "не подключён")
+                rows.append(
+                    f"- {srv['name']} [{srv['transport']} → {srv.get('target') or '—'}]: {state}"
+                    + (f" · инструментов {srv.get('tools_count', 0)}" if srv.get("connected") else "")
+                )
+                if srv.get("connected") and srv.get("tools"):
+                    rows.append("    " + ", ".join(str(t) for t in srv["tools"][:40]))
+            return "\n".join(rows)
+
+        if cmd == "mcp_connect":
+            from vortexcode.mcp import get_mcp_manager
+
+            manager = get_mcp_manager()
+            target = args[0] if args else ""
+            try:
+                if target:
+                    row = manager.connect(target)
+                    return (
+                        f"✅ MCP-сервер {target} подключён · инструментов {row.get('tools_count', 0)}"
+                        if row.get("connected")
+                        else f"❌ MCP {target}: {row.get('error') or 'не подключён'}"
+                    )
+            except Exception as exc:
+                return f"❌ MCP {target}: {exc}"
+            result = manager.activate_configured()
+            return (
+                f"✅ MCP подключён: серверов {result.get('connected', 0)}/{result.get('configured', 0)} · "
+                f"инструментов {len(result.get('tools') or [])}"
+                + (f" · ошибки: {'; '.join(result.get('errors') or [])}" if result.get("errors") else "")
+            )
+
+        if cmd == "mcp_call":
+            import json as _json
+
+            from vortexcode.mcp import get_mcp_manager
+
+            raw_call = re.sub(r"^(?:mcp_call)\s+", "", action.strip(), count=1, flags=re.IGNORECASE)
+            parts = raw_call.strip().split(None, 1)
+            if not parts:
+                return 'Usage: mcp_call "<сервер>.<инструмент>" \'{"arg":"value"}\''
+            tool_ref = parts[0].strip().strip("\"'")
+            payload_text = parts[1].strip() if len(parts) > 1 else "{}"
+            try:
+                payload = _json.loads(payload_text) if payload_text else {}
+                if not isinstance(payload, dict):
+                    return "Error: аргументы MCP должны быть JSON-объектом."
+            except ValueError as exc:
+                return f"Error: некорректный JSON аргументов MCP: {exc}"
+            try:
+                result = get_mcp_manager().call_tool(tool_ref, payload)
+                body = str(result.get("content") or "").strip()
+                return body if result.get("ok") else f"❌ MCP {tool_ref}: {body or 'ошибка инструмента'}"
+            except Exception as exc:
+                return f"❌ MCP {tool_ref}: {exc}"
+
         if cmd in ("read_document", "doc_read", "extract_document"):
             return self._handle_read_document(args)
 
@@ -1505,6 +1568,11 @@ class VortexEnv:
                 return "Usage: sandbox_test <file_path>"
             p = self._resolve_path(raw_arg_tail or args[0]) if args else self.open_file
             assert p is not None
+            if p.is_dir():
+                return (
+                    f"❌ sandbox_test принимает файл, а не каталог: `{p}`. "
+                    "Укажите конкретный файл, например `sandbox_test \"path/to/file.py\"`."
+                )
             res = self._run_auto_sandbox(p)
             return res.summary_report
 

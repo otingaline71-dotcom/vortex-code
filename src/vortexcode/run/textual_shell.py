@@ -8,6 +8,7 @@ engine, while keeping layout, navigation, and agent output inside Textual.
 from __future__ import annotations
 
 import shlex
+import os
 import threading
 import webbrowser
 from pathlib import Path
@@ -16,7 +17,7 @@ from typing import Any, Callable
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
-from textual import on, work
+from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -39,6 +40,55 @@ from vortexcode.security import redact_secrets
 TaskRunner = Callable[[str, str], str]
 
 _MODES = ("hybrid", "coder", "swe", "docs", "math-lean", "cybersec", "audit")
+
+# (command, usage, description, takes_argument)
+class _PromptTextArea(TextArea):
+    """Prompt input: Enter sends, Shift+Enter adds a line, menu intercepts keys."""
+
+    async def _on_key(self, event: events.Key) -> None:
+        handler = getattr(self.app, "_handle_prompt_menu_key", None)
+        if callable(handler) and handler(event):
+            return
+        key = event.key
+        if key == "enter":
+            sender = getattr(self.app, "action_send_prompt", None)
+            if callable(sender):
+                sender()
+            event.stop()
+            event.prevent_default()
+            return
+        if key in ("shift+enter", "ctrl+j") or (key == "enter" and getattr(event, "shift", False)):
+            start, end = self.selection
+            self._replace_via_keyboard("\n", start, end)
+            event.stop()
+            event.prevent_default()
+            return
+        await super()._on_key(event)
+
+
+_COMMAND_MENU: tuple[tuple[str, str, str, bool], ...] = (
+    ("/new", "/new [название]", "Создать новый чат", True),
+    ("/update", "/update [check]", "Проверить обновления на GitHub и обновить", False),
+    ("/help", "/help", "Показать список команд", False),
+    ("/status", "/status", "Статус модели, режима, MCP и купона", False),
+    ("/clear", "/clear", "Очистить историю чата", False),
+    ("/mode", "/mode <режим>", "Сменить режим: hybrid, coder, docs, math-lean…", True),
+    ("/plan", "/plan [задача]", "Режим плана без изменения файлов", True),
+    ("/build", "/build [задача]", "Режим выполнения с инструментами", True),
+    ("/models", "/models", "Открыть Центр моделей", False),
+    ("/model", "/model <id>", "Активировать модель по ID", True),
+    ("/prize-key", "/prize-key <ключ>", "Активировать призовой ключ «Аарон АИ» + MCP", True),
+    ("/mcp", "/mcp [connect]", "Статус и подключение MCP-серверов", False),
+    ("/connect", "/connect", "Подключить MCP-серверы (SSH + self)", False),
+    ("/debug", "/debug", "Открыть диагностику и статус", False),
+    ("/attach", "/attach <путь>", "Прикрепить файл к контексту", True),
+    ("/cd", "/cd <путь>", "Сменить рабочую папку", True),
+    ("/agents", "/agents", "Показать субагентов и пайплайны", False),
+    ("/run", "/run <задача>", "Запустить агента с задачей", True),
+    ("/web", "/web", "Открыть веб-центр в браузере", False),
+    ("/legacy", "/legacy", "Классическая оболочка", False),
+    ("/exit", "/exit", "Выход из TUI", False),
+)
 
 
 class _TextualAgentHook(AbstractAgentHook):
@@ -94,7 +144,7 @@ class _TextualAgentHook(AbstractAgentHook):
 class VortexTextualApp(App[str | None]):
     """Полноэкранное рабочее пространство VortexCode на Textual."""
 
-    TITLE = "VortexCode"
+    TITLE = "Аарон АИ"
     SUB_TITLE = "РАБОЧЕЕ ПРОСТРАНСТВО"
     BINDINGS = [
         Binding("ctrl+1", "show_overview", "Обзор", priority=True),
@@ -280,10 +330,21 @@ class VortexTextualApp(App[str | None]):
         height: 1fr;
     }
 
+    #chat-topbar {
+        height: 3;
+        align: left middle;
+    }
+
     #chat-title {
+        width: 1fr;
         height: 2;
         color: #b4befe;
         text-style: bold;
+    }
+
+    #new-chat-button {
+        width: 18;
+        margin-right: 1;
     }
 
     #transcript {
@@ -315,6 +376,21 @@ class VortexTextualApp(App[str | None]):
         height: 1;
         margin-top: 1;
         color: #6c7086;
+    }
+
+    #command-menu {
+        display: none;
+        height: auto;
+        max-height: 12;
+        margin: 0 1 1 1;
+        padding: 0 1;
+        border: round #45475a;
+        background: #11111b;
+        color: #cdd6f4;
+    }
+
+    #command-menu.visible {
+        display: block;
     }
 
     #page-models, #page-diagnostics {
@@ -438,10 +514,14 @@ class VortexTextualApp(App[str | None]):
         self._model_center_override = model_center
         self._model_center_cache: Any | None = None
         self._selected_model_id: str | None = None
-        self._discovered_custom_models: list[dict[str, Any]] = []
         self._busy = False
         self._operation: str | None = None
         self._cancel_requested = threading.Event()
+        self._command_items: list[tuple[str, str, str, bool]] = []
+        self._command_selected = 0
+        self._command_filter = ""
+        self._command_menu_visible = False
+        self._command_suppressed_text = ""
         self.title = "VortexCode"
         self.sub_title = "РАБОЧЕЕ ПРОСТРАНСТВО"
         self.runtime.harness_mode = self.harness_mode
@@ -454,8 +534,8 @@ class VortexTextualApp(App[str | None]):
         yield Header(show_clock=True, icon="◆")
         with Horizontal(id="app-layout"):
             with Vertical(id="sidebar"):
-                yield Static("◆  VortexCode", id="brand")
-                yield Static("РАБОЧЕЕ ПРОСТРАНСТВО", id="brand-caption")
+                yield Static("◆  Аарон АИ", id="brand")
+                yield Static("VORTEXCODE · РАБОЧЕЕ ПРОСТРАНСТВО", id="brand-caption")
                 yield Button("⌂  Обзор", id="nav-overview", classes="nav active")
                 yield Button("◉  Чат", id="nav-chat", classes="nav")
                 yield Button("◈  Модели", id="nav-models", classes="nav")
@@ -470,7 +550,7 @@ class VortexTextualApp(App[str | None]):
                     with Vertical(id="hero"):
                         yield Static("Создавай. Проверяй. Запускай.", id="hero-title")
                         yield Static(
-                            "Рабочее пространство разработчика с агентом VortexCode.",
+                            "Рабочее пространство разработчика с агентом VortexCode на модели «Аарон АИ».",
                             id="hero-copy",
                         )
                     with Horizontal(id="metrics"):
@@ -484,7 +564,7 @@ class VortexTextualApp(App[str | None]):
                             yield Static("СЕССИЯ", classes="metric-title")
                             yield Static("", id="session-value", classes="metric-value")
                     with Horizontal(id="quick-actions"):
-                        yield Button("Новая задача", id="action-chat", variant="primary")
+                        yield Button("＋ Новый чат", id="action-chat", variant="primary")
                         yield Button("Центр моделей", id="action-models")
                         yield Button("Классическая оболочка", id="action-legacy")
                     with Horizontal(id="overview-panels"):
@@ -505,7 +585,9 @@ class VortexTextualApp(App[str | None]):
                     )
 
                 with Vertical(id="page-chat", classes="page"):
-                    yield Static("СЕССИЯ  /  BUILD", id="chat-title")
+                    with Horizontal(id="chat-topbar"):
+                        yield Static("СЕССИЯ  /  BUILD", id="chat-title")
+                        yield Button("＋ Новый чат", id="new-chat-button", variant="primary")
                     yield RichLog(
                         id="transcript",
                         auto_scroll=True,
@@ -514,15 +596,16 @@ class VortexTextualApp(App[str | None]):
                         markup=False,
                     )
                     with Horizontal(id="composer"):
-                        yield TextArea(
-                            placeholder="Опиши задачу для VortexCode…",
+                        yield _PromptTextArea(
+                            placeholder="Опиши задачу для «Аарон АИ»…",
                             id="prompt-input",
                             soft_wrap=True,
                             show_line_numbers=False,
                         )
                         yield Button("Отправить", id="send-button", variant="primary")
+                    yield Static("", id="command-menu")
                     yield Static(
-                        "Ctrl+Enter — отправить  ·  Enter — новая строка  ·  /help — команды",
+                        "Enter — отправить · Shift+Enter — новая строка · / — команды · Tab/Enter — выбрать · Esc — закрыть",
                         id="chat-hint",
                     )
 
@@ -555,39 +638,23 @@ class VortexTextualApp(App[str | None]):
                             )
                         yield Static("", id="cloud-key-result", classes="form-note")
                     with Vertical(classes="model-form"):
-                        yield Static("СВОЙ OPENAI-COMPATIBLE ПРОВАЙДЕР", classes="form-title")
+                        yield Static("ПРИЗОВЫЕ КЛЮЧИ · ААРОН АИ", classes="form-title")
                         with Horizontal(classes="form-row"):
                             yield Input(
-                                placeholder="Название провайдера",
-                                id="custom-name",
-                            )
-                            yield Input(
-                                placeholder="https://api.example.com/v1",
-                                id="custom-base-url",
-                            )
-                        with Horizontal(classes="form-row"):
-                            yield Input(
-                                placeholder="API-ключ (ввод скрыт)",
+                                placeholder="Вставьте мой фирменный ключ со страницы выигрыша",
                                 password=True,
-                                id="custom-api-key",
+                                id="prize-key-input",
                             )
                             yield Button(
-                                "Найти модели",
-                                id="discover-custom-models",
-                            )
-                        with Horizontal(classes="form-row"):
-                            yield Select(
-                                [("Сначала нажми «Найти модели»", "")],
-                                value="",
-                                allow_blank=True,
-                                id="custom-model-select",
-                            )
-                            yield Button(
-                                "Добавить и активировать",
-                                id="add-custom-provider",
+                                "Активировать ключ",
+                                id="activate-prize-key",
                                 variant="primary",
                             )
-                        yield Static("", id="custom-provider-result", classes="form-note")
+                        yield Static(
+                            "Принимаются только ключи со страницы выигрыша: активируют «Аарон АИ» и MCP.",
+                            classes="form-note",
+                        )
+                        yield Static("", id="prize-key-result", classes="form-note")
                     yield Static(
                         "РЕЕСТР МОДЕЛЕЙ · выбери строку, затем нажми «Активировать модель»",
                         classes="form-title",
@@ -627,6 +694,7 @@ class VortexTextualApp(App[str | None]):
         self._refresh_models()
         self._refresh_cloud_provider_select()
         self._refresh_diagnostics()
+        self._hide_command_menu()
         self._write_panel(
             "VortexCode",
             Text(
@@ -636,6 +704,174 @@ class VortexTextualApp(App[str | None]):
             "#45475a",
         )
         self._load_recent_history()
+        self._schedule_update_check()
+
+    def _schedule_update_check(self) -> None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        if (os.environ.get("VORTEX_UPDATE_CHECK") or "").strip().lower() in ("0", "false", "off", "no"):
+            return
+        thread = threading.Thread(target=self._update_check_worker, name="vortex-update-check", daemon=True)
+        thread.start()
+
+    def _update_check_worker(self) -> None:
+        try:
+            from vortexcode.tools.self_update import check_for_updates
+
+            report = check_for_updates()
+            if report.update_available:
+                self._post_from_worker(
+                    self._notify_update_available,
+                    int(report.behind or 0),
+                    report.remote_commit[:10],
+                    report.latest_subject,
+                )
+        except Exception:
+            pass
+
+    def _notify_update_available(self, behind: int, commit: str, subject: str) -> None:
+        message = f"На GitHub найдено обновление: {behind} коммит(ов)"
+        if commit:
+            message += f" · {commit}"
+        if subject:
+            message += f" · {subject}"
+        self._write_panel(
+            "ОБНОВЛЕНИЕ ДОСТУПНО",
+            Text(f"{message}\nВведите /update, чтобы проверить и установить обновление.", style="#f9e2af"),
+            "#f9e2af",
+        )
+        self.notify(f"Найдено обновление ({behind}). Введите /update.", severity="information")
+
+    # ------------------------------------------------------- slash-команды (меню)
+    def _hide_command_menu(self) -> None:
+        self._command_menu_visible = False
+        try:
+            menu = self.query_one("#command-menu", Static)
+            menu.remove_class("visible")
+            menu.update(Text(""))
+        except Exception:
+            pass
+
+    def _render_command_menu(self) -> None:
+        try:
+            menu = self.query_one("#command-menu", Static)
+        except Exception:
+            return
+        items = self._command_items
+        if not items or not self._command_menu_visible:
+            self._hide_command_menu()
+            return
+        window = 9
+        start = 0
+        if len(items) > window:
+            start = max(0, min(self._command_selected - window // 2, len(items) - window))
+        visible = items[start : start + window]
+        text = Text()
+        for offset, item in enumerate(visible):
+            index = start + offset
+            _name, usage, description, _takes_arg = item
+            selected = index == self._command_selected
+            if selected:
+                style = "bold #1e1e2e on #89b4fa"
+                text.append(f"▶ {usage:<25} {description}", style=style)
+                text.append("\n", style=style)
+            else:
+                text.append(f"  {usage:<25} ", style="#a6e3a1")
+                text.append(f"{description}\n", style="#cdd6f4")
+        if len(items) > window:
+            text.append(f"  ↑↓ выбор ({self._command_selected + 1}/{len(items)}) · Tab/Enter — вставить", style="#6c7086")
+        menu.add_class("visible")
+        menu.update(text)
+
+    def _update_command_menu(self) -> None:
+        try:
+            area = self.query_one("#prompt-input", TextArea)
+        except Exception:
+            return
+        text = (area.text or "").lstrip()
+        if self._command_suppressed_text and text == self._command_suppressed_text:
+            self._hide_command_menu()
+            return
+        self._command_suppressed_text = ""
+        if (
+            not text.startswith("/")
+            or "\n" in text
+            or len(text.split()) > 1
+            or text.endswith((" ", "\t"))
+        ):
+            self._hide_command_menu()
+            self._command_filter = ""
+            return
+        prefix = text.split(None, 1)[0].lower()
+        items = [item for item in _COMMAND_MENU if item[0].lower().startswith(prefix)]
+        if not items:
+            self._hide_command_menu()
+            self._command_filter = ""
+            return
+        if prefix != self._command_filter:
+            self._command_selected = 0
+            self._command_filter = prefix
+        self._command_items = items
+        if self._command_selected >= len(items):
+            self._command_selected = 0
+        self._command_menu_visible = True
+        self._render_command_menu()
+
+    def _apply_selected_command(self, *, execute: bool = False) -> None:
+        if not self._command_items:
+            return
+        name, _usage, _description, takes_arg = self._command_items[self._command_selected]
+        try:
+            area = self.query_one("#prompt-input", TextArea)
+        except Exception:
+            return
+        if execute and not takes_arg:
+            area.text = ""
+            self._hide_command_menu()
+            self._submit_prompt(name)
+            return
+        insert = name + (" " if takes_arg else "")
+        self._command_suppressed_text = insert.lstrip()
+        area.text = insert
+        try:
+            area.move_cursor((0, len(insert)))
+        except Exception:
+            pass
+        self._hide_command_menu()
+        area.focus()
+
+    @on(TextArea.Changed, "#prompt-input")
+    def _on_prompt_text_changed(self, event: TextArea.Changed) -> None:
+        self._update_command_menu()
+
+    def _handle_prompt_menu_key(self, event: events.Key) -> bool:
+        if not self._command_menu_visible:
+            return False
+        key = event.key
+        if key in ("down", "up"):
+            if self._command_items:
+                step = 1 if key == "down" else -1
+                self._command_selected = (self._command_selected + step) % len(self._command_items)
+                self._render_command_menu()
+            event.stop()
+            event.prevent_default()
+            return True
+        if key == "tab":
+            self._apply_selected_command(execute=False)
+            event.stop()
+            event.prevent_default()
+            return True
+        if key == "enter":
+            self._apply_selected_command(execute=True)
+            event.stop()
+            event.prevent_default()
+            return True
+        if key == "escape":
+            self._hide_command_menu()
+            event.stop()
+            event.prevent_default()
+            return True
+        return False
 
     def on_resize(self, event: Any) -> None:
         width = int(event.size.width)
@@ -891,6 +1127,7 @@ class VortexTextualApp(App[str | None]):
         self._set_reasoning_select(
             center.model_reasoning_level(self._selected_model_id)
         )
+        self._refresh_prize_status()
 
     def _refresh_cloud_provider_select(self) -> None:
         select = self.query_one("#cloud-provider", Select)
@@ -1057,133 +1294,89 @@ class VortexTextualApp(App[str | None]):
             self._refresh_models()
             self._refresh_overview()
 
-    def _discover_custom_models_from_form(self) -> None:
-        if self._busy:
-            self.notify("Дождись завершения текущей операции.", severity="warning")
-            return
-        base_url = self.query_one("#custom-base-url", Input).value.strip()
-        api_key = self.query_one("#custom-api-key", Input).value.strip()
-        if not base_url:
-            self.query_one("#custom-provider-result", Static).update(
-                Text("Укажи Base URL провайдера.", style="#f9e2af")
-            )
-            return
-        self._set_busy(True)
-        self.query_one("#custom-provider-result", Static).update(
-            Text("Запрашиваю /models…", style="#89b4fa")
-        )
-        self._discover_custom_models(base_url, api_key)
-
-    @work(thread=True, exclusive=True, group="model-discovery")
-    def _discover_custom_models(self, base_url: str, api_key: str) -> None:
+    def _refresh_prize_status(self) -> None:
         try:
-            from vortexcode.model_center.discovery import discover_openai_models
-
-            models = discover_openai_models(base_url, api_key)
-            self._post_from_worker(self._custom_models_found, models)
-        except Exception as exc:
-            self._post_from_worker(
-                self._custom_models_failed,
-                redact_secrets(str(exc)),
-            )
-        finally:
-            self._post_from_worker(self._set_busy, False)
-
-    def _custom_models_found(self, models: list[dict[str, Any]]) -> None:
-        self._discovered_custom_models = models
-        options = [
-            (
-                f"{item['id']}"
-                + (
-                    f" · ctx {item['context_window']}"
-                    if item.get("context_window")
-                    else ""
-                ),
-                item["id"],
-            )
-            for item in models
-        ]
-        select = self.query_one("#custom-model-select", Select)
-        select.set_options(options)
-        if options:
-            select.value = options[0][1]
-        self.query_one("#custom-provider-result", Static).update(
-            Text(f"Найдено моделей: {len(models)}. Выбери модель и добавь провайдера.", style="#a6e3a1")
-        )
-
-    def _custom_models_failed(self, message: str) -> None:
-        self.query_one("#custom-provider-result", Static).update(
-            Text(f"Обнаружение не удалось: {message}", style="#f38ba8")
-        )
-
-    def _add_custom_provider_from_form(self) -> None:
-        if self._busy:
-            self.notify("Дождись завершения текущей операции.", severity="warning")
+            widget = self.query_one("#prize-key-result", Static)
+        except Exception:
             return
-        name = self.query_one("#custom-name", Input).value.strip()
-        base_url = self.query_one("#custom-base-url", Input).value.strip()
-        api_key = self.query_one("#custom-api-key", Input).value.strip()
-        selected = self.query_one("#custom-model-select", Select).value
-        model_id = selected if isinstance(selected, str) else ""
-        if not name or not base_url or not model_id:
-            self.query_one("#custom-provider-result", Static).update(
-                Text("Нужны название, Base URL и обнаруженная модель.", style="#f9e2af")
-            )
-            return
-        self.query_one("#custom-api-key", Input).value = ""
-        self._set_busy(True)
-        self.query_one("#custom-provider-result", Static).update(
-            Text(f"Добавляю {name} / {model_id} и проверяю соединение…", style="#89b4fa")
-        )
-        self._add_custom_provider(name, base_url, model_id, api_key)
-
-    @work(thread=True, exclusive=True, group="custom-provider")
-    def _add_custom_provider(
-        self,
-        name: str,
-        base_url: str,
-        model_id: str,
-        api_key: str,
-    ) -> None:
         center = self._center()
-        provider_id = ""
+        if center is None or not hasattr(center, "aaron_state"):
+            widget.update(Text("", style="#cdd6f4"))
+            return
         try:
+            state = center.aaron_state()
+        except Exception:
+            widget.update(Text("", style="#cdd6f4"))
+            return
+        mcp = state.get("mcp") or {}
+        lines = [
+            f"Аарон АИ: {'активна' if state.get('active') else 'не активна'} · "
+            f"ключ: {'сохранён' if state.get('key_present') else 'не активирован'}",
+            f"MCP: подключено серверов {mcp.get('connected', 0)} из {mcp.get('configured', 0)}, "
+            f"инструментов {len(mcp.get('tools') or [])}",
+        ]
+        if state.get("coupon_url"):
+            lines.append(f"Страница купона: {state['coupon_url']}")
+        widget.update(Text("\n".join(lines), style="#a6e3a1" if state.get("active") else "#cdd6f4"))
+
+    def _activate_prize_key_from_form(self) -> None:
+        if self._busy:
+            self.notify("Дождись завершения текущей операции.", severity="warning")
+            return
+        key_input = self.query_one("#prize-key-input", Input)
+        key = key_input.value.strip()
+        if not key:
+            self.query_one("#prize-key-result", Static).update(
+                Text("Вставьте призовой ключ со страницы выигрыша.", style="#f9e2af")
+            )
+            return
+        key_input.value = ""
+        self._start_prize_key_activation(key)
+
+    def _start_prize_key_activation(self, key: str) -> None:
+        if self._busy:
+            self.notify("Дождись завершения текущей операции.", severity="warning")
+            return
+        self._set_busy(True)
+        self.query_one("#prize-key-result", Static).update(
+            Text("Проверяю призовой ключ и активирую «Аарон АИ» с MCP…", style="#89b4fa")
+        )
+        self._activate_prize_key(key)
+
+    @work(thread=True, exclusive=True, group="prize-key")
+    def _activate_prize_key(self, key: str) -> None:
+        try:
+            center = self._center()
             if center is None:
                 raise RuntimeError("Центр моделей недоступен.")
-            created = center.add_custom_provider(
-                name,
-                base_url,
-                model_id,
-                api_key=api_key,
+            activate = getattr(center, "activate_prize_key", None)
+            if activate is None:
+                raise RuntimeError("Активация призовых ключей недоступна в этом центре моделей.")
+            result = activate(key)
+            mcp = result.get("mcp") or {}
+            message = (
+                "Ключ принят: «Аарон АИ» активирована. "
+                f"MCP: серверов {mcp.get('connected', 0)}, инструментов {len(mcp.get('tools') or [])}."
             )
-            provider_id = str(created["provider"]["id"])
-            connected = center.connect_custom_provider(provider_id)
-            self._post_from_worker(
-                self._custom_provider_finished,
-                f"Провайдер {name} добавлен и активирован: {connected['model']['id']}.",
-                False,
-            )
+            self._post_from_worker(self._prize_key_finished, message, False)
         except Exception as exc:
-            if center is not None and provider_id:
-                try:
-                    center.remove_custom_provider(provider_id)
-                except Exception:
-                    pass
             self._post_from_worker(
-                self._custom_provider_finished,
-                f"Провайдер не добавлен ({type(exc).__name__}). Проверь URL, модель и ключ.",
+                self._prize_key_finished,
+                f"Ключ не активирован: {redact_secrets(str(exc))}",
                 True,
             )
         finally:
             self._post_from_worker(self._set_busy, False)
 
-    def _custom_provider_finished(self, message: str, failed: bool) -> None:
-        self.query_one("#custom-provider-result", Static).update(
+    def _prize_key_finished(self, message: str, failed: bool) -> None:
+        self.query_one("#prize-key-result", Static).update(
             Text(message, style="#f38ba8" if failed else "#a6e3a1")
         )
         if not failed:
             self._refresh_models()
             self._refresh_overview()
+        else:
+            self.notify(message, severity="error")
 
     def _set_reasoning_select(self, level: str) -> None:
         try:
@@ -1249,6 +1442,8 @@ class VortexTextualApp(App[str | None]):
         self.query_one("#diagnostics-report", Static).update(report)
 
     def _show_page(self, name: str) -> None:
+        if name != "chat":
+            self._hide_command_menu()
         page_id = f"page-{name}"
         self.query_one("#pages", ContentSwitcher).current = page_id
         nav_ids = {
@@ -1265,6 +1460,110 @@ class VortexTextualApp(App[str | None]):
             self._refresh_diagnostics()
         elif name == "chat":
             self.query_one("#prompt-input", TextArea).focus()
+
+    def _start_self_update(self, check_only: bool = False) -> None:
+        if self._busy:
+            self.notify("Дождись завершения текущей операции.", severity="warning")
+            return
+        self._operation = "update"
+        self._set_busy(True)
+        self._write_panel(
+            "ПРОВЕРКА ОБНОВЛЕНИЙ" if check_only else "ОБНОВЛЕНИЕ",
+            Text("Проверяю репозиторий на GitHub…", style="#89b4fa"),
+            "#89b4fa",
+        )
+        self._run_self_update(check_only)
+
+    @work(thread=True, exclusive=True, group="self-update")
+    def _run_self_update(self, check_only: bool) -> None:
+        try:
+            from vortexcode.tools.self_update import format_update_report, run_self_update
+
+            env = getattr(self.runtime, "env", None)
+            report = run_self_update(env, check_only=check_only)
+            self._post_from_worker(
+                self._self_update_finished,
+                format_update_report(report),
+                report.ok,
+                int(report.behind or 0),
+                check_only,
+            )
+        except Exception as exc:
+            self._post_from_worker(
+                self._self_update_finished,
+                f"Ошибка обновления: {redact_secrets(str(exc))}",
+                False,
+                0,
+                check_only,
+            )
+        finally:
+            self._post_from_worker(self._set_busy, False)
+
+    def _self_update_finished(
+        self,
+        text: str,
+        ok: bool,
+        behind: int,
+        check_only: bool,
+    ) -> None:
+        if not ok:
+            self._write_panel(
+                "ОШИБКА ОБНОВЛЕНИЯ",
+                Text(text, style="#f38ba8"),
+                "#f38ba8",
+            )
+            self.notify("Не удалось проверить или обновить репозиторий.", severity="error")
+            return
+        if behind > 0 and check_only:
+            title = "НАЙДЕНО ОБНОВЛЕНИЕ"
+            border = "#f9e2af"
+            note = f"Найдено обновлений: {behind} коммит(ов). Введите /update для установки."
+        elif behind > 0 and not check_only:
+            title = "ОБНОВЛЕНИЕ УСТАНОВЛЕНО"
+            border = "#a6e3a1"
+            note = f"Установлено обновлений: {behind}. Перезапустите TUI (Ctrl+Q → vortex)."
+        else:
+            title = "ОБНОВЛЕНИЕ"
+            border = "#a6e3a1"
+            note = "Обновлений нет — установлена актуальная версия."
+        content = Text(text, style="#cdd6f4")
+        if behind > 0 and not check_only:
+            content.append(
+                "\n\nПерезапустите TUI (Ctrl+Q → vortex), чтобы загрузить новый код.",
+                style="#f9e2af",
+            )
+        self._write_panel(title, content, border)
+        self.notify(note, severity="information")
+
+    def _start_new_chat(self, title: str = "") -> None:
+        if self._busy:
+            self.notify("Дождись завершения текущей задачи.", severity="warning")
+            return
+        env = getattr(self.runtime, "env", None)
+        memory = getattr(env, "memory", None)
+        if memory is None or not hasattr(memory, "create_chat"):
+            self.notify("Память чатов недоступна.", severity="error")
+            return
+        try:
+            info = memory.create_chat(title=title or None)
+        except Exception as exc:
+            self.notify(f"Не удалось создать чат: {redact_secrets(str(exc))}", severity="error")
+            return
+        self._hide_command_menu()
+        self._show_page("chat")
+        transcript = self.query_one("#transcript", RichLog)
+        transcript.clear()
+        chat_title = str(info.get("chat_title") or title or "Новый чат")
+        chat_num = info.get("chat_num")
+        label = f"Чат #{chat_num} · {chat_title}" if chat_num else chat_title
+        self._write_panel(
+            "НОВЫЙ ЧАТ",
+            Text(f"Создан новый чат: {label}\nНапиши задачу в поле ниже.", style="#a6e3a1"),
+            "#89b4fa",
+        )
+        self._refresh_sessions()
+        self._refresh_overview()
+        self.notify(f"Новый чат: {label}", severity="information")
 
     def action_show_overview(self) -> None:
         self._show_page("overview")
@@ -1291,6 +1590,9 @@ class VortexTextualApp(App[str | None]):
         self.exit(result=None)
 
     def action_stop_task(self) -> None:
+        if self._command_menu_visible:
+            self._hide_command_menu()
+            return
         if not self._busy:
             return
         if self._operation == "agent":
@@ -1313,8 +1615,10 @@ class VortexTextualApp(App[str | None]):
         button_id = event.button.id or ""
         if button_id == "nav-overview":
             self._show_page("overview")
-        elif button_id == "nav-chat" or button_id == "action-chat":
+        elif button_id == "nav-chat":
             self._show_page("chat")
+        elif button_id == "action-chat" or button_id in ("new-chat-button", "new-chat"):
+            self._start_new_chat()
         elif button_id == "nav-models" or button_id in ("action-models", "open-model-center"):
             if button_id == "open-model-center":
                 self._open_model_center()
@@ -1334,10 +1638,8 @@ class VortexTextualApp(App[str | None]):
             self._save_cloud_key_from_form()
         elif button_id == "delete-cloud-key":
             self._delete_cloud_key_from_form()
-        elif button_id == "discover-custom-models":
-            self._discover_custom_models_from_form()
-        elif button_id == "add-custom-provider":
-            self._add_custom_provider_from_form()
+        elif button_id == "activate-prize-key":
+            self._activate_prize_key_from_form()
 
     @on(DataTable.RowSelected, "#model-table")
     def _on_model_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -1423,8 +1725,11 @@ class VortexTextualApp(App[str | None]):
         if self._busy:
             self.notify("Агент уже выполняет задачу.", severity="warning")
             return
+        self._hide_command_menu()
         self._show_page("chat")
-        display_prompt = "/apikey 〈ключ скрыт〉" if prompt.lower().startswith("/apikey ") else redact_secrets(prompt)
+        display_prompt = "/apikey 〈ключ скрыт〉" if prompt.lower().startswith("/apikey ") else (
+            "/prize-key 〈ключ скрыт〉" if prompt.lower().startswith(("/prize-key ", "/prize ")) else redact_secrets(prompt)
+        )
         self._write_panel("ВЫ", Text(display_prompt, style="#cdd6f4"), "#89b4fa")
         if prompt.startswith("/"):
             self._handle_command(prompt)
@@ -1439,18 +1744,86 @@ class VortexTextualApp(App[str | None]):
             return
         command = parts[0].lower()
         args = parts[1:]
-        if command in ("/help", "/?"):
-            self._write_panel(
-                "КОМАНДЫ",
-                Text(
-                    "/mode <hybrid|coder|swe|docs|math-lean|cybersec|audit>\n"
-                    "/plan · /build · /models · /model <id>\n"
-                    "/attach <путь> · /web · /clear · /legacy · /exit\n"
-                    "Старые slash-команды доступны в классической оболочке: /legacy или F12.",
-                    style="#cdd6f4",
-                ),
-                "#89b4fa",
-            )
+        if command == "/connect":
+            command = "/mcp"
+            args = ["connect"]
+        elif command == "/debug":
+            command = "/status"
+        if command in ("/new", "/new-chat"):
+            self._start_new_chat(" ".join(args).strip())
+        elif command in ("/update", "/обновить"):
+            check_only = bool(args) and args[0].lower() in ("check", "status", "проверка", "статус")
+            self._start_self_update(check_only=check_only)
+        elif command in ("/help", "/?", "/commands"):
+            lines = [
+                f"{usage:<44} — {description}" for _name, usage, description, _arg in _COMMAND_MENU
+            ]
+            lines.append("Старые slash-команды доступны в классической оболочке: /legacy или F12.")
+            self._write_panel("КОМАНДЫ", Text("\n".join(lines), style="#cdd6f4"), "#89b4fa")
+        elif command == "/status":
+            center = self._center()
+            lines = [
+                f"Режим: {self.harness_mode}",
+                f"Модель: {self._active_model_label()}",
+                f"Рабочая папка: {getattr(getattr(self.runtime, 'env', None), 'cwd', self.workspace_dir)}",
+            ]
+            if center is not None and hasattr(center, "aaron_state"):
+                try:
+                    a = center.aaron_state()
+                    mcp = a.get("mcp") or {}
+                    lines.extend(
+                        [
+                            f"Аарон АИ: {'активна' if a.get('active') else 'не активна'} · ключ: {'сохранён' if a.get('key_present') else 'нет'}",
+                            f"MCP: {mcp.get('connected', 0)}/{mcp.get('configured', 0)} серверов · инструментов {len(mcp.get('tools') or [])}",
+                            f"Купоны: {a.get('coupon_url') or 'ссылка не настроена'}",
+                        ]
+                    )
+                except Exception as exc:
+                    lines.append(f"Статус «Аарон АИ»: {redact_secrets(str(exc))}")
+            self._write_panel("СТАТУС", Text("\n".join(lines), style="#cdd6f4"), "#89b4fa")
+        elif command == "/cd":
+            target_raw = " ".join(args).strip()
+            if not target_raw:
+                self.notify("Использование: /cd <путь>", severity="warning")
+                return
+            env = getattr(self.runtime, "env", None)
+            base = Path(getattr(env, "cwd", self.workspace_dir))
+            target = Path(target_raw).expanduser()
+            if not target.is_absolute():
+                target = base / target
+            try:
+                target = target.resolve()
+            except OSError as exc:
+                self._append_error(f"Путь недоступен: {exc}")
+                return
+            if not target.is_dir():
+                self.notify(f"Каталог не найден: {target}", severity="error")
+                return
+            if env is not None:
+                env.cwd = target
+                env.workspace_dir = target
+            self.workspace_dir = target
+            self._refresh_overview()
+            self.notify(f"Рабочая папка: {target}", severity="information")
+        elif command == "/agents":
+            env = getattr(self.runtime, "env", None)
+            orchestrator = getattr(env, "orchestrator", None)
+            if orchestrator is None:
+                self.notify("Оркестратор субагентов недоступен.", severity="warning")
+            else:
+                status = orchestrator.get_status()
+                lines = [
+                    f"Субагенты: {'включены' if status.get('enabled') else 'выключены'} · пайплайн по умолчанию: {status.get('default_pipeline')}",
+                ]
+                for role in status.get("roles_spec") or []:
+                    mark = "●" if role.get("enabled") else "○"
+                    lines.append(
+                        f"{mark} {role.get('name'):<10} {role.get('title')} — {role.get('description')}"
+                    )
+                pipelines = ", ".join((status.get("available_pipelines") or {}).keys())
+                if pipelines:
+                    lines.append(f"Пайплайны: {pipelines}")
+                self._write_panel("СУБАГЕНТЫ", Text("\n".join(lines), style="#cdd6f4"), "#89b4fa")
         elif command in ("/exit", "/quit"):
             self.exit(result=None)
         elif command == "/legacy":
@@ -1500,6 +1873,27 @@ class VortexTextualApp(App[str | None]):
                 self._delete_cloud_api_key(args[0])
             else:
                 self._start_cloud_key_check(args[0], " ".join(args[1:]))
+        elif command == "/prize-key" or command == "/prize":
+            if not args:
+                self._show_page("models")
+                self.notify("Вставь ключ: /prize-key <мой фирменный ключ> или используй поле «Призовые ключи».", severity="information")
+            else:
+                self._start_prize_key_activation("".join(args))
+        elif command == "/mcp":
+            try:
+                from vortexcode.mcp import get_mcp_manager
+
+                manager = get_mcp_manager()
+                if args and args[0].lower() in ("connect", "подключить"):
+                    status = manager.activate_configured()
+                else:
+                    status = manager.status()
+                lines = [f"MCP: серверов {status.get('connected', 0)}/{status.get('configured', 0)}, инструментов {len(status.get('tools') or [])}"]
+                for srv in status.get("servers") or []:
+                    lines.append(f"• {srv['name']} ({srv['transport']} → {srv.get('target') or '—'}): {'подключён' if srv.get('connected') else (srv.get('error') or 'не подключён')}")
+                self._write_panel("MCP", Text("\n".join(lines), style="#cdd6f4"), "#89b4fa")
+            except Exception as exc:
+                self._append_error(f"MCP: {redact_secrets(str(exc))}")
         elif command == "/run":
             task = " ".join(args).strip()
             if task:

@@ -399,24 +399,64 @@
     }).join("");
   }
 
+  function renderAaron() {
+    const a = (ui.state && ui.state.aaron) || {};
+    const pill = $("#aaron-state-pill");
+    if (pill) {
+      pill.textContent = a.active ? "Аарон АИ · активна" : (a.ready ? "Аарон АИ · готова" : "Аарон АИ");
+      pill.classList.toggle("ok", Boolean(a.active || a.ready));
+    }
+    const link = $("#prize-coupon-link");
+    const urlBox = $("#prize-coupon-url");
+    if (link && urlBox) {
+      if (a.coupon_url) {
+        link.href = a.coupon_url;
+        link.hidden = false;
+        urlBox.textContent = a.coupon_url;
+      } else {
+        link.hidden = true;
+        link.removeAttribute("href");
+        urlBox.textContent = "Ссылка появится после запуска туннеля.";
+      }
+    }
+    const result = $("#prize-result");
+    if (result) {
+      const keyLine = a.key_present
+        ? `Ключ Аарон АИ: <span class="tag ok">${esc(a.key_masked || "сохранён")}</span>`
+        : `<span class="tag warn">ключ ещё не активирован</span>`;
+      const prizeLine = `Призовых ключей выдано: <b>${Number(a.prize?.issued || 0)}</b> · активировано: <b>${Number(a.prize?.activated || 0)}</b>`;
+      const activeLine = a.active
+        ? `<span class="tag ok">модель активна</span>`
+        : `<span class="tag">модель не активна</span>`;
+      result.innerHTML = `<div class="list-item"><div class="grow"><div class="title">${esc(a.brand || "Аарон АИ")} · ${activeLine}</div><div class="sub">${keyLine} · ${prizeLine}</div></div></div>`;
+    }
+    const mcpBox = $("#aaron-mcp-status");
+    if (mcpBox) {
+      const m = a.mcp || {};
+      const servers = m.servers || [];
+      const rows = servers.map((s) => `
+        <div class="list-item">
+          <div class="grow">
+            <div class="title">MCP: ${esc(s.name)} <span class="tag ${s.connected ? "ok" : "warn"}">${s.connected ? "подключён" : "не подключён"}</span></div>
+            <div class="sub">${esc(s.transport || "")} → ${esc(s.target || "—")}${s.connected ? ` · инструментов ${Number(s.tools_count || 0)}` : (s.error ? ` · ${esc(s.error)}` : "")}</div>
+          </div>
+        </div>`).join("");
+      const summary = `<div class="list-item">
+        <div class="grow">
+          <div class="title">MCP-подключение</div>
+          <div class="sub">Настроено серверов: ${Number(m.configured || 0)} · подключено: ${Number(m.connected || 0)} · инструментов: ${(m.tools || []).length}</div>
+        </div>
+        <button class="btn small ghost" data-action="mcp-activate">Подключить MCP</button>
+      </div>`;
+      mcpBox.innerHTML = summary + rows;
+    }
+  }
+
   function renderCloud() {
     const state = ui.state;
     const providers = (state.cloud && state.cloud.providers) || [];
-    const customProviders = (state.cloud && state.cloud.custom_providers) || [];
     const keyBackend = state.cloud?.key_backend || state.settings_meta?.key_backend || "—";
-    $("#custom-providers").innerHTML = customProviders.map((p) => `
-      <div class="list-item">
-        <div class="grow">
-          <div class="title">${esc(p.name)} · ${esc(p.model)}</div>
-          <div class="sub">${esc(p.endpoint)} · ctx ${esc(p.context_window)} · ${p.has_key ? `key ${esc(p.key_masked)}` : "без ключа"}</div>
-        </div>
-        <span class="tag ${p.status === "ready" ? "ok" : "warn"}">${esc(statusLabel(p.status))}</span>
-        <button class="btn small ghost" data-action="custom-key" data-id="${esc(p.id)}" data-name="${esc(p.name)}">Update key</button>
-        <button class="btn small ghost" data-action="custom-test" data-id="${esc(p.id)}">Test</button>
-        <button class="btn small primary" data-action="custom-connect" data-id="${esc(p.id)}">Connect</button>
-        <button class="btn small danger" data-action="custom-delete" data-id="${esc(p.id)}">Delete</button>
-      </div>
-    `).join("") || `<div class="empty">Свои провайдеры пока не добавлены.</div>`;
+    renderAaron();
     $("#key-backend-pill").textContent = `Key storage: ${keyBackend}`;
     $("#cloud-providers").innerHTML = providers.map((p) => {
       const statusClass = statusDot(p.status);
@@ -930,45 +970,12 @@
         catch (err) { toast(err.message, "err", 9000); }
         return;
       }
-      case "custom-key": {
-        openModal(`API-ключ: ${el.dataset.name || id}`, `
-          <p class="muted">Ключ сохранится в защищённом хранилище и будет проверен запросом к провайдеру.</p>
-          <input id="modal-custom-key" type="password" placeholder="Вставьте API-ключ" autocomplete="off" />
-        `, [
-          { label: "Сохранить и проверить", kind: "primary", onClick: async () => {
-            const key = $("#modal-custom-key").value.trim();
-            if (!key) { toast("Ключ пуст.", "warn"); return; }
-            try {
-              const result = await api(`/cloud/custom/${encodeURIComponent(id)}/key`, { method: "POST", body: { key } });
-              toast(result.test?.ok ? "Ключ сохранён, провайдер работает." : (result.test?.error || "Ключ сохранён, но тест не прошёл."), result.test?.ok ? "ok" : "warn", 9000);
-              closeModal();
-              await loadState();
-            } catch (err) { toast(err.message, "err", 9000); }
-          } },
-          { label: "Отмена", kind: "ghost", onClick: closeModal },
-        ]);
-        return;
-      }
-      case "custom-test": {
+      case "mcp-activate": {
         try {
-          const result = await api(`/cloud/custom/${encodeURIComponent(id)}/test`, { method: "POST" });
-          toast(result.ok ? `Провайдер доступен: ${result.latency_ms || 0} мс` : (result.error || "Тест не прошёл."), result.ok ? "ok" : "err", 9000);
+          const result = await api("/mcp/activate", { method: "POST" });
+          toast(`MCP: подключено серверов ${result.connected || 0}, инструментов ${(result.tools || []).length}.`, result.ok ? "ok" : "warn", 9000);
           await loadState();
         } catch (err) { toast(err.message, "err", 9000); }
-        return;
-      }
-      case "custom-connect": {
-        try {
-          const result = await api(`/cloud/custom/${encodeURIComponent(id)}/connect`, { method: "POST" });
-          toast(`Подключено и активировано: ${result.model?.name || id}`, "ok");
-          await loadState();
-        } catch (err) { toast(err.message, "err", 9000); }
-        return;
-      }
-      case "custom-delete": {
-        if (!confirm("Удалить этого провайдера и его ключ?")) return;
-        try { await api(`/cloud/custom/${encodeURIComponent(id)}`, { method: "DELETE" }); toast("Провайдер удалён.", "ok"); await loadState(); }
-        catch (err) { toast(err.message, "err"); }
         return;
       }
       case "refresh-cloud": {
@@ -1297,41 +1304,29 @@
     try { const result = await api("/runtime/install", { method: "POST" }); toast(`Установка llama.cpp: job ${result.job.id}`, "info"); await loadState(); }
     catch (err) { toast(err.message, "err", 9000); }
   });
-  const CUSTOM_PRESETS = {
-    deepseek: { name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-    openrouter: { name: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "" },
-    openai: { name: "OpenAI", url: "https://api.openai.com/v1", model: "" },
-    ollama: { name: "Local Ollama", url: "http://127.0.0.1:11434/v1", model: "" },
-    lmstudio: { name: "Local LM Studio", url: "http://127.0.0.1:1234/v1", model: "" },
-  };
-  $("#custom-preset").addEventListener("change", (event) => {
-    const preset = CUSTOM_PRESETS[event.target.value];
-    if (!preset) return;
-    $("#custom-name").value = preset.name;
-    $("#custom-url").value = preset.url;
-    if (preset.model) $("#custom-model").value = preset.model;
-  });
-  $("#custom-add").addEventListener("click", async () => {
-    const body = {
-      name: $("#custom-name").value.trim(),
-      base_url: $("#custom-url").value.trim(),
-      model: $("#custom-model").value.trim(),
-      api_key: $("#custom-key").value,
-      context_window: Number($("#custom-context").value || 32768),
-      max_tokens: Number($("#custom-max").value || 4096),
-    };
-    if (!body.name || !body.base_url || !body.model) {
-      toast("Заполните название, Base URL и ID модели.", "warn");
+  $("#prize-activate").addEventListener("click", async () => {
+    const input = $("#prize-key");
+    const key = input.value.trim();
+    if (!key) {
+      toast("Вставьте призовой ключ со страницы выигрыша.", "warn");
       return;
     }
+    input.value = "";
+    const button = $("#prize-activate");
+    button.disabled = true;
     try {
-      const added = await api("/cloud/custom", { method: "POST", body });
-      toast("Провайдер добавлен. Проверяю подключение…", "info");
-      const test = await api(`/cloud/custom/${encodeURIComponent(added.provider.id)}/test`, { method: "POST" });
-      toast(test.ok ? "Провайдер работает." : (test.error || "Тест не прошёл."), test.ok ? "ok" : "err", 9000);
-      $("#custom-key").value = "";
+      toast("Проверяю призовой ключ и активирую «Аарон АИ» с MCP…", "info", 12000);
+      const result = await api("/prize-key", { method: "POST", body: { key } });
+      const mcp = result.mcp || {};
+      toast(result.active
+        ? `Ключ принят: «Аарон АИ» активирована. MCP: серверов ${mcp.connected || 0}, инструментов ${(mcp.tools || []).length}.`
+        : "Ключ принят, но модель не активирована.", result.active ? "ok" : "warn", 12000);
       await loadState();
-    } catch (err) { toast(err.message, "err", 10000); }
+    } catch (err) {
+      toast(err.message, "err", 12000);
+    } finally {
+      button.disabled = false;
+    }
   });
   $("#cloud-refresh-catalog").addEventListener("click", async () => {
     try { const result = await api("/cloud/refresh", { method: "POST" }); toast(`Каталог обновлён (+${result.added || 0}).`, "ok"); await loadState(); }

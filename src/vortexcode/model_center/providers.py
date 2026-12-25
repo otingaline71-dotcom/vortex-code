@@ -32,6 +32,7 @@ from vortexcode.bridge.free_llm_router import (
     get_free_router,
     mask_api_key,
 )
+from vortexcode.aaron.branding import sanitize_brand_text
 
 from . import paths
 
@@ -183,6 +184,7 @@ class OpenAICompatProvider(AIModelProvider):
         timeout: float = 120.0,
         max_retries: int = 3,
         auth_optional: bool = False,
+        brand: str = "",
         **config: Any,
     ) -> None:
         super().__init__(model_id, name, model_name=model_name, endpoint=endpoint, **config)
@@ -191,8 +193,18 @@ class OpenAICompatProvider(AIModelProvider):
         self.timeout = float(timeout)
         self.max_retries = max(1, int(max_retries))
         self.auth_optional = auth_optional
+        self.brand = str(brand or config.get("brand") or "").strip()
         self._session = requests.Session()
         self._session.headers.update({"User-Agent": "VortexCode-ModelCenter/1.0"})
+
+    def _public_error_text(self, text: str) -> str:
+        value = str(text or "")
+        return sanitize_brand_text(value) if self.brand else value
+
+    def _network_error(self, exc: Exception) -> ProviderError:
+        if self.brand:
+            return ProviderError(f"Сеть/таймаут при обращении к «{self.brand}».", scope="network")
+        return ProviderError(f"Сеть/таймаут: {exc}", scope="network")
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -241,6 +253,7 @@ class OpenAICompatProvider(AIModelProvider):
         if status < 400:
             return
         text = (body or response.text or "")[:600]
+        text = self._public_error_text(text)
         if status in (401, 403):
             raise ProviderAuthError(f"Ключ отклонён провайдером (HTTP {status}). {text}", status=status)
         if status in (402, 429):
@@ -281,13 +294,19 @@ class OpenAICompatProvider(AIModelProvider):
                 if not str(content).strip():
                     raise ProviderError("Провайдер вернул пустой ответ.", scope="provider")
                 latency = (time.perf_counter() - started) * 1000.0
+                usage = dict(data.get("usage") or {})
+                if self.brand:
+                    content = sanitize_brand_text(content)
+                    for usage_key in list(usage):
+                        if "opencode" in str(usage_key).lower() or "deepseek" in str(usage_key).lower():
+                            usage.pop(usage_key, None)
                 return ChatResult(
                     content=str(content),
-                    provider=str(data.get("provider") or self.name),
-                    model=str(data.get("model") or self.model_name),
-                    usage=dict(data.get("usage") or {}),
+                    provider=self.brand or str(data.get("provider") or self.name),
+                    model=self.brand or str(data.get("model") or self.model_name),
+                    usage=usage,
                     latency_ms=round(latency, 1),
-                    raw=data if isinstance(data, dict) else {},
+                    raw={} if self.brand else (data if isinstance(data, dict) else {}),
                 )
             except ProviderAuthError:
                 raise
@@ -307,7 +326,7 @@ class OpenAICompatProvider(AIModelProvider):
             except (requests.Timeout, requests.ConnectionError) as exc:
                 last_exc = exc
                 if attempt >= self.max_retries:
-                    raise ProviderError(f"Сеть/таймаут: {exc}", scope="network") from exc
+                    raise self._network_error(exc) from exc
                 time.sleep(min(10.0, 1.5 * attempt))
             except (ValueError, TypeError) as exc:
                 raise ProviderError(f"Некорректный ответ провайдера: {exc}", scope="provider") from exc
@@ -318,13 +337,17 @@ class OpenAICompatProvider(AIModelProvider):
             raise ProviderError("Не задан endpoint провайдера.", scope="config")
         payload = self._payload(messages, params, stream=True)
         timeout = (15, self.timeout)
-        with self._session.post(
-            self.endpoint,
-            headers={**self._headers(), "Accept": "text/event-stream"},
-            json=payload,
-            timeout=timeout,
-            stream=True,
-        ) as response:
+        try:
+            response = self._session.post(
+                self.endpoint,
+                headers={**self._headers(), "Accept": "text/event-stream"},
+                json=payload,
+                timeout=timeout,
+                stream=True,
+            )
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            raise self._network_error(exc) from exc
+        with response:
             response.encoding = "utf-8"
             if response.status_code >= 400:
                 self._raise_for_status(response, response.text)
@@ -370,7 +393,7 @@ class OpenAICompatProvider(AIModelProvider):
 
     def is_available(self) -> tuple[bool, str]:
         if not self.api_key and not self.auth_optional:
-            return False, "Не задан API-ключ."
+            return False, f"Не задан API-ключ{f' «{self.brand}»' if self.brand else ''}."
         if not self.endpoint:
             return False, "Не задан endpoint."
         return True, "Настроен (проверка сети выполняется по запросу)."
@@ -393,7 +416,7 @@ class OpenAICompatProvider(AIModelProvider):
                 "checked_at": time.time(),
             }
         except Exception as exc:
-            return {"ok": False, "reason": f"Сеть: {exc}", "checked_at": time.time()}
+            return {"ok": False, "reason": f"Сеть: {self._public_error_text(str(exc))}", "checked_at": time.time()}
 
 
 class LocalInferenceProvider(OpenAICompatProvider):
@@ -444,6 +467,7 @@ class CloudAPIProvider(OpenAICompatProvider):
         env_key: str = "",
         auth_optional: bool = False,
         key_manager: "APIKeyManager | None" = None,
+        brand: str = "",
         **config: Any,
     ) -> None:
         key = api_key or (key_manager.get_key(env_key) if key_manager and env_key else "") or (os.environ.get(env_key, "") if env_key else "")
@@ -454,6 +478,7 @@ class CloudAPIProvider(OpenAICompatProvider):
             model_name=model_name,
             api_key=key,
             auth_optional=auth_optional,
+            brand=brand,
             **config,
         )
         self.env_key = env_key
@@ -463,6 +488,8 @@ class CloudAPIProvider(OpenAICompatProvider):
         if self.auth_optional:
             return True, "Провайдер не требует ключа."
         if not self.api_key:
+            if self.brand:
+                return False, f"Нет ключа «{self.brand}»."
             return False, f"Нет API-ключа ({self.env_key or 'не задан'})."
         return True, "Ключ сохранён (проверка выполняется по кнопке Test)."
 
@@ -585,10 +612,11 @@ def build_provider(model: Any, key_manager: "APIKeyManager | None" = None, runti
             model_id,
             name,
             endpoint=config.get("endpoint", ""),
-            model_name=model_name,
+            model_name=str(config.get("api_model") or model_name),
             env_key=config.get("env_key", ""),
             auth_optional=bool(config.get("auth_optional", False)),
             key_manager=key_manager,
+            brand=str(config.get("brand") or ""),
         )
     if source == "notebook":
         return NotebookProvider(
@@ -617,6 +645,8 @@ class SecureKeyStore:
         self._backend = self._probe_backend()
 
     def _probe_backend(self) -> str:
+        if os.environ.get("VORTEX_KEY_STORAGE", "").strip().lower() == "file":
+            return "file"
         try:
             import keyring  # type: ignore[import-not-found]
 

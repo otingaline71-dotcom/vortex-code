@@ -131,59 +131,41 @@
       <div class="section-head">
         <div>
           <h1>Cloud AI</h1>
-          <p class="muted">Бесплатные тарифы и квоты провайдеров. Ключи проверяются реальным запросом и хранятся в защищённом хранилище.</p>
+          <p class="muted">Бесплатные тарифы и квоты провайдеров. Призовые ключи активируют модель «Аарон АИ» и MCP-подключение.</p>
         </div>
         <div class="btn-row">
           <button class="btn ghost" id="cloud-refresh-catalog">Обновить каталог</button>
           <span class="pill" id="key-backend-pill">Key storage: —</span>
         </div>
       </div>
-      <div class="card">
+      <div class="card prize-card" id="prize-card">
         <div class="card-title-row">
-          <h2>Добавить провайдера</h2>
-          <span class="muted small">Любая OpenAI-compatible модель, включая Claude/GPT/Gemini/DeepSeek через OpenRouter</span>
+          <h2>Призовые ключи</h2>
+          <span class="pill" id="aaron-state-pill">Аарон АИ</span>
         </div>
+        <p class="muted">Получите купон на странице выдачи, откройте страницу выигрыша и вставьте «мой фирменный ключ» в поле ниже. Принимаются только ключи, выданные страницей выигрыша; после вставки автоматически активируются модель «Аарон АИ» и настроенное MCP-подключение.</p>
         <div class="form-grid">
           <div>
-            <label for="custom-preset">Пресет</label>
-            <select id="custom-preset">
-              <option value="">Свой провайдер</option>
-              <option value="deepseek">DeepSeek (официальный API)</option>
-              <option value="openrouter">OpenRouter (Claude / GPT / Gemini / DeepSeek)</option>
-              <option value="openai">OpenAI</option>
-              <option value="ollama">Local Ollama</option>
-              <option value="lmstudio">Local LM Studio</option>
-            </select>
+            <label for="prize-key">Призовые ключи</label>
+            <input id="prize-key" type="password" placeholder="Вставьте мой фирменный ключ со страницы выигрыша" autocomplete="off" spellcheck="false" />
           </div>
           <div>
-            <label for="custom-name">Название</label>
-            <input id="custom-name" type="text" placeholder="OpenRouter / DeepSeek / Local" />
-          </div>
-          <div>
-            <label for="custom-url">Base URL</label>
-            <input id="custom-url" type="text" placeholder="https://openrouter.ai/api/v1" />
-          </div>
-          <div>
-            <label for="custom-model">ID модели</label>
-            <input id="custom-model" type="text" placeholder="например, модель из документации провайдера" />
-          </div>
-          <div>
-            <label for="custom-key">API-ключ (не сохраняется в открытом виде)</label>
-            <input id="custom-key" type="password" placeholder="ключ провайдера" autocomplete="off" />
-          </div>
-          <div>
-            <label for="custom-context">Context window</label>
-            <input id="custom-context" type="number" min="2048" step="1024" value="32768" />
-          </div>
-          <div>
-            <label for="custom-max">Max tokens</label>
-            <input id="custom-max" type="number" min="1" step="256" value="4096" />
+            <label>Страница выдачи купона</label>
+            <a class="btn small gold" id="prize-coupon-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Открыть страницу купона</a>
+            <div class="muted small" id="prize-coupon-url" style="margin-top:6px">Ссылка появится после запуска туннеля.</div>
           </div>
         </div>
         <div class="btn-row">
-          <button class="btn primary" id="custom-add">Добавить и проверить</button>
+          <button class="btn primary" id="prize-activate">Активировать призовой ключ</button>
         </div>
-        <div class="compact-list" id="custom-providers" style="margin-top:12px"></div>
+        <div class="compact-list" id="prize-result" style="margin-top:12px"></div>
+        <div class="compact-list" id="aaron-mcp-status" style="margin-top:8px"></div>
+      </div>
+      <div class="section-head" style="margin-top:22px">
+        <div>
+          <h2 style="margin:0">Бесплатные API-провайдеры</h2>
+          <p class="muted">Каталог бесплатных тарифов и квот. Ключи проверяются реальным запросом и хранятся в защищённом хранилище.</p>
+        </div>
       </div>
       <div class="provider-grid" id="cloud-providers"></div>
     </section>

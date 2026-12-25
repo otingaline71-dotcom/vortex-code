@@ -1576,7 +1576,7 @@ def _center_command(user_in: str, runtime: Any | None = None) -> None:
                 provider["status"], str(provider["models_count"]),
             )
         console.print(table)
-        console.print("[dim]Полный каталог и добавление ключей: http://127.0.0.1:8765/model-center → Cloud AI[/dim]")
+        console.print("[dim]Полный каталог и «Призовые ключи»: http://127.0.0.1:8765/model-center → Cloud AI[/dim]")
         return
     if action in ("jobs", "задачи"):
         for job in center.jobs(limit=10):
@@ -1693,6 +1693,8 @@ def _help_categories(full: bool = False) -> list[tuple[str, list[tuple[str, str]
         ("/model unlock", "Вернуть авто-failover"),
         ("/model check <id>", "Проверить одну модель"),
         ("/apikey <prov> <key>", "Добавить ключ провайдера"),
+        ("/prize-key [ключ]", "Активировать призовой ключ «Аарон АИ» + MCP"),
+        ("/mcp [connect]", "Статус и подключение MCP-серверов (SSH/stdio)"),
         ("/colab <url>", "Подключить внешний Colab/Ollama туннель"),
         ("/colab login", "OAuth-авторизация Google в терминале"),
     ]
@@ -2716,6 +2718,69 @@ def run_interactive_shell(
                     console.print(f"[bold green]🖥 Единственное Tkinter-окно запущено:[/bold green] {rich_escape(str(base))}")
                 continue
 
+            if low == "/prize-key" or low.startswith("/prize-key ") or low == "/prize" or low.startswith("/prize "):
+                from vortexcode.model_center import get_center
+
+                center = get_center()
+                raw_key = user_in.split(None, 1)[1].strip() if len(user_in.split(None, 1)) > 1 else ""
+                if not raw_key:
+                    try:
+                        import getpass as _getpass
+
+                        raw_key = _getpass.getpass("Призовой ключ (ввод скрыт): ").strip()
+                    except (EOFError, KeyboardInterrupt):
+                        raw_key = ""
+                if not raw_key:
+                    try:
+                        coupon = center.aaron_state().get("coupon_url") or ""
+                    except Exception:
+                        coupon = ""
+                    console.print(
+                        "[yellow]Используйте /prize-key <мой фирменный ключ> или поле «Призовые ключи» в Центре моделей.[/yellow]"
+                    )
+                    if coupon:
+                        console.print(f"[dim]Страница выдачи купона: {rich_escape(coupon)}[/dim]")
+                    continue
+                try:
+                    with console.status("[cyan]Проверяю призовой ключ и активирую «Аарон АИ» с MCP…[/cyan]", spinner="dots"):
+                        res = center.activate_prize_key(raw_key)
+                    mcp = res.get("mcp") or {}
+                    console.print(
+                        Panel(
+                            f"[bold green]Ключ принят.[/bold green] Модель «Аарон АИ» активирована.\n"
+                            f"MCP: серверов {mcp.get('connected', 0)}, инструментов {len(mcp.get('tools') or [])}.",
+                            title="🎁 Призовые ключи",
+                            border_style="bright_green",
+                        )
+                    )
+                except Exception as exc:
+                    console.print(f"[bold red]Ключ не активирован:[/bold red] {rich_escape(redact_secrets(str(exc)))}")
+                continue
+
+            if low == "/mcp" or low.startswith("/mcp "):
+                from vortexcode.mcp import get_mcp_manager
+
+                try:
+                    manager = get_mcp_manager()
+                    arg_mcp = user_in.split(None, 1)[1].strip().lower() if len(user_in.split(None, 1)) > 1 else ""
+                    status = manager.activate_configured() if arg_mcp in ("connect", "подключить") else manager.status()
+                    table = Table(title="🔌 MCP-подключение (SSH / stdio)", border_style="bright_cyan")
+                    table.add_column("Сервер"); table.add_column("Транспорт"); table.add_column("Цель")
+                    table.add_column("Статус"); table.add_column("Инструментов", justify="right")
+                    for srv in status.get("servers") or []:
+                        table.add_row(
+                            str(srv.get("name")),
+                            str(srv.get("transport")),
+                            str(srv.get("target") or "—"),
+                            "✅ подключён" if srv.get("connected") else f"❌ {srv.get('error') or 'не подключён'}",
+                            str(srv.get("tools_count") or 0),
+                        )
+                    console.print(table)
+                    console.print(f"[dim]Серверов: {status.get('connected', 0)}/{status.get('configured', 0)} · /mcp connect — подключить[/dim]")
+                except Exception as exc:
+                    console.print(f"[bold red]MCP:[/bold red] {rich_escape(redact_secrets(str(exc)))}")
+                continue
+
             if low == "/provider" or low.startswith("/provider ") or low == "/providers":
                 from vortexcode.model_center import get_center
 
@@ -2731,32 +2796,14 @@ def run_interactive_shell(
                     for row in rows:
                         table.add_row(row["id"], row["name"], row["model"], row["endpoint"], "✅" if row["has_key"] else "—", row["status"])
                     console.print(table)
-                    console.print("[dim]/provider add — добавить; /provider connect <id>; /provider test <id>; /provider remove <id>[/dim]")
+                    console.print("[dim]Подключение провайдеров теперь через «Призовые ключи»: /prize-key <ключ>[/dim]")
                     continue
-                if action == "add":
-                    try:
-                        name = console.input("[cyan]Название провайдера: [/cyan]").strip()
-                        base_url = console.input("[cyan]Base URL (например https://openrouter.ai/api/v1): [/cyan]").strip()
-                        model = console.input("[cyan]ID модели: [/cyan]").strip()
-                        import getpass as _getpass
-
-                        key = _getpass.getpass("API-ключ (Enter, если не нужен): ").strip()
-                        ctx_raw = console.input("[dim]Context window [32768]: [/dim]").strip()
-                        ctx = int(ctx_raw) if ctx_raw.isdigit() else 32768
-                        result = center.add_custom_provider(name, base_url, model, key, ctx, 4096)
-                        pid = result["provider"]["id"]
-                        console.print(f"[bold green]✅ Провайдер добавлен:[/bold green] {pid}")
-                        with console.status("[cyan]Проверяю провайдера…[/cyan]", spinner="dots"):
-                            test = center.test_custom_provider(pid)
-                        console.print(
-                            f"[bold green]✅ Работает[/bold green] {test.get('latency_ms', '?')} мс"
-                            if test.get("ok")
-                            else f"[bold red]Тест не прошёл:[/bold red] {rich_escape(str(test.get('error') or ''))}"
-                        )
-                        if test.get("ok"):
-                            console.print(f"[dim]Подключить: /provider connect {pid} · или /use custom:{pid}[/dim]")
-                    except Exception as exc:
-                        console.print(f"[bold red]Ошибка добавления провайдера:[/bold red] {rich_escape(str(exc))}")
+                if action in ("add", "create", "new"):
+                    console.print(
+                        "[yellow]Прямая настройка провайдеров отключена.[/yellow] "
+                        "Получите «мой фирменный ключ» на странице выигрыша и вставьте его через "
+                        "[white]/prize-key <ключ>[/white] или поле «Призовые ключи» в Центре моделей."
+                    )
                     continue
                 if action in ("test", "connect", "remove", "rm", "delete"):
                     if not arg_p:
@@ -2780,7 +2827,7 @@ def run_interactive_shell(
                     except Exception as exc:
                         console.print(f"[bold red]Ошибка:[/bold red] {rich_escape(str(exc))}")
                     continue
-                console.print("[yellow]/provider list | add | test <id> | connect <id> | remove <id>[/yellow]")
+                console.print("[yellow]/provider list | test <id> | connect <id> | remove <id> · новый провайдер: /prize-key[/yellow]")
                 continue
 
             if low == "/thinking" or low.startswith(("/thinking ", "/reasoning ", "/рассуждения ")):

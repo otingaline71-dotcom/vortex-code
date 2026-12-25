@@ -380,6 +380,28 @@ def cmd_model(argv: list[str]) -> int:
     models = center.registry.list()
     active = center.registry.active_model_id
 
+    if action in ("prize-key", "prize", "activate-prize-key"):
+        import getpass
+
+        try:
+            if len(clean) >= 2:
+                key = " ".join(clean[1:]).strip()
+            else:
+                key = getpass.getpass("Призовой ключ (ввод скрыт): ").strip()
+            result = center.activate_prize_key(key)
+            mcp = result.get("mcp") or {}
+            print(
+                f"✅ «Аарон АИ» активирована · MCP: серверов {mcp.get('connected', 0)}, "
+                f"инструментов {len(mcp.get('tools') or [])}"
+            )
+            coupon = (result.get("aaron") or {}).get("coupon_url") or ""
+            if coupon:
+                print(f"Страница выдачи купона: {coupon}")
+            return 0
+        except Exception as exc:
+            print(f"❌ {exc}")
+            return 1
+
     if action in ("keys", "key-list"):
         builtin = center.key_manager.list_masked()
         print("Бесплатные API-провайдеры:")
@@ -446,30 +468,15 @@ def cmd_model(argv: list[str]) -> int:
         return 0 if result.get("ok") else 1
 
     if action in ("provider", "providers", "add-provider", "provider-add"):
-        try:
-            name = input("Название провайдера: ").strip()
-            base_url = input("Base URL (https://... или http://127.0.0.1:...): ").strip()
-            model_id = input("ID модели: ").strip()
-            import getpass
-
-            key = getpass.getpass("API-ключ (Enter, если не нужен): ").strip()
-            ctx_raw = input("Context window [32768]: ").strip()
-            ctx = int(ctx_raw) if ctx_raw.isdigit() else 32768
-            result = center.add_custom_provider(name, base_url, model_id, key, ctx, 4096)
-            pid = result["provider"]["id"]
-            print(f"✅ Провайдер добавлен: {pid}")
-            test = center.test_custom_provider(pid)
-            print("✅ Работает" if test.get("ok") else f"❌ {test.get('error')}")
-            if test.get("ok"):
-                print(f"Активировать: vortex model select custom:{pid}")
-            return 0
-        except Exception as exc:
-            print(f"❌ {exc}")
-            return 1
+        print("Прямая настройка провайдеров отключена.")
+        print("Получите «мой фирменный ключ» на странице выигрыша и выполните:")
+        print("  vortex model prize-key            # скрытый ввод ключа")
+        print("  vortex model prize-key <ключ>     # или в поле «Призовые ключи» в Model Center")
+        return 2
 
     if action in ("menu", "pick"):
         if not models:
-            print("Реестр пуст. Добавь провайдера: vortex model provider")
+            print("Реестр пуст. Активируй призовой ключ: vortex model prize-key")
             return 0
         print(f"{'#':<3} {'ID':<34} {'STATUS':<10} {'CTX':>7}  NAME")
         for index, model in enumerate(models, start=1):
@@ -481,8 +488,8 @@ def cmd_model(argv: list[str]) -> int:
             return 0
         if not choice:
             return 0
-        if choice.lower() in ("p", "provider", "провайдер"):
-            return cmd_model(["provider"])
+        if choice.lower() in ("p", "prize", "key", "приз"):
+            return cmd_model(["prize-key"])
         if choice.isdigit():
             index = int(choice)
             if index < 1 or index > len(models):
@@ -538,5 +545,86 @@ def cmd_model(argv: list[str]) -> int:
             return 1
         print(f"✅ Активная модель: {result['model']['name']} ({result['model']['id']})")
         return 0
-    print("Команды: vortex model [list|current|select <номер|id>] [--json]")
+    print("Команды: vortex model [list|current|select <номер|id>|prize-key] [--json]")
     return 2
+
+
+def cmd_mcp(argv: list[str]) -> int:
+    """CLI for MCP over SSH/stdio: status, connect, tools, call, serve."""
+    args = [a for a in (argv or []) if a != "--json"]
+    as_json = "--json" in (argv or [])
+    action = args[0].lower() if args else "status"
+    if action in ("serve", "server"):
+        from vortexcode.mcp.remote_server import main as serve_main
+
+        return int(serve_main())
+    from vortexcode.mcp import get_mcp_manager
+
+    manager = get_mcp_manager()
+    try:
+        if action in ("status", "list", "ls"):
+            status = manager.status()
+            if as_json:
+                import json
+
+                print(json.dumps(status, ensure_ascii=False, indent=2))
+                return 0
+            print(f"MCP: настроено {status['configured']}, подключено {status['connected']}, инструментов {len(status['tools'])}")
+            for srv in status.get("servers") or []:
+                state = "✅ подключён" if srv.get("connected") else f"❌ {srv.get('error') or 'не подключён'}"
+                print(
+                    f"  {srv['name']:<18} {srv.get('transport', ''):<6} → {srv.get('target') or '—':<28} "
+                    f"{state} (инструментов: {srv.get('tools_count', 0)})"
+                )
+            return 0
+        if action in ("connect", "activate"):
+            if len(args) > 1:
+                row = manager.connect(args[1])
+                print(
+                    f"✅ MCP {args[1]} подключён · инструментов {row.get('tools_count', 0)}"
+                    if row.get("connected")
+                    else f"❌ MCP {args[1]}: {row.get('error') or 'не подключён'}"
+                )
+                return 0 if row.get("connected") else 1
+            result = manager.activate_configured()
+            print(
+                f"MCP: подключено серверов {result.get('connected', 0)}/{result.get('configured', 0)} · "
+                f"инструментов {len(result.get('tools') or [])}"
+            )
+            for error in result.get("errors") or []:
+                print(f"  ⚠ {error}")
+            return 0 if result.get("ok") else 1
+        if action in ("tools", "tool-list"):
+            tools = manager.list_tools(connect=True)
+            if as_json:
+                import json
+
+                print(json.dumps({"tools": tools}, ensure_ascii=False, indent=2))
+                return 0
+            if not tools:
+                print("MCP-инструменты не найдены (проверьте конфигурацию/SSH).")
+                return 1
+            for tool in tools:
+                print(f"{tool['full_name']:<40} {tool.get('description', '')[:100]}")
+            return 0
+        if action in ("call", "invoke"):
+            if len(args) < 2:
+                print('Использование: vortex mcp call <сервер.инструмент> \'{"arg":"value"}\'')
+                return 2
+            import json
+
+            try:
+                payload = json.loads(args[2]) if len(args) > 2 else {}
+                if not isinstance(payload, dict):
+                    raise ValueError("аргументы должны быть JSON-объектом")
+            except ValueError as exc:
+                print(f"❌ Некорректные аргументы: {exc}")
+                return 2
+            result = manager.call_tool(args[1], payload)
+            print(result.get("content") or "")
+            return 0 if result.get("ok") else 1
+        print("Команды: vortex mcp [status|connect [сервер]|tools|call <сервер.инструмент> <json>|serve]")
+        return 2
+    except Exception as exc:
+        print(f"❌ MCP: {exc}", file=sys.stderr)
+        return 1

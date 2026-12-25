@@ -277,6 +277,10 @@ h3 { font-size: 13px; margin: 14px 0 6px; color: #c7d2fe; }
 .btn.ghost { background: transparent; }
 .btn.small { padding: 5px 9px; font-size: 11.5px; }
 .btn.full { width: 100%; justify-content: center; }
+.btn.gold, .btn.primary.gold { background: linear-gradient(135deg, #ffdf8a, #f6c453); border-color: #f6c453; color: #1b1304; }
+.prize-card { border-color: rgba(246, 196, 83, 0.35); background: linear-gradient(180deg, rgba(246, 196, 83, 0.08), rgba(15, 18, 28, 0.0) 45%), var(--card, #141a2a); }
+.prize-card h2 { color: #ffdf8a; }
+#prize-coupon-link[hidden] { display: none; }
 
 .catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; }
 .model-card {

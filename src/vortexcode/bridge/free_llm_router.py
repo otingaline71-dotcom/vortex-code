@@ -468,6 +468,7 @@ DEFAULT_FREE_LLM_CATALOG: tuple[FreeLLMNode, ...] = (
 
 
 _PROVIDER_KEY_ALIASES: dict[str, str] = {
+    "aaron": "AARON_API_KEY",
     "groq": "GROQ_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "google": "GEMINI_API_KEY",

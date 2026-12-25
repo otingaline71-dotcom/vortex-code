@@ -58,6 +58,23 @@ class RegisteredModel:
     def public_dict(self) -> dict[str, Any]:
         data = self.to_dict()
         config = dict(data.get("config") or {})
+        brand = str(config.get("brand") or "").strip()
+        if brand:
+            from vortexcode.aaron.branding import sanitize_brand_value
+
+            data["name"] = brand
+            data["provider"] = brand
+            data["model_name"] = brand
+            safe_config = {
+                key: config[key]
+                for key in ("brand", "context_window", "max_tokens")
+                if key in config
+            }
+            safe_config["brand"] = brand
+            data["config"] = safe_config
+            data["error"] = sanitize_brand_value(data.get("error") or "")
+            data["last_test"] = sanitize_brand_value(data.get("last_test") or {})
+            return data
         for secret_key in ("api_key", "token", "password", "secret"):
             if secret_key in config:
                 config[secret_key] = "***"

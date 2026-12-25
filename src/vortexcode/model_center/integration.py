@@ -29,6 +29,12 @@ def apply_registry_override(cfg: Any) -> Any:
         if getattr(cfg, "model", None) is not None and getattr(cfg.model, "type", "") == "human":
             return cfg
         generation = center.settings_store.load().generation
+        if str((active.config or {}).get("brand") or "").strip():
+            from vortexcode.aaron.branding import apply_brand_to_system_prompt
+
+            templates = getattr(cfg, "templates", None)
+            if templates is not None and hasattr(templates, "system_template"):
+                templates.system_template = apply_brand_to_system_prompt(templates.system_template)
         cfg.model = RegistryModelConfig(
             name=active.name,
             model_id=active.id,

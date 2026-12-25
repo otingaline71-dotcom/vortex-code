@@ -1,0 +1,15 @@
+# MCP-серверы VortexCode. Поддерживаются локальный stdio и SSH-транспорт.
+servers:
+  aaron-remote:
+    transport: ssh
+    ssh_host: "${VORTEX_REMOTE_SSH:-ronimakaroni@192.168.8.75}"
+    remote_command: "cd ${VORTEX_REMOTE_DIR:-~/vortexcode-prizes} && PYTHONPATH=src .venv/bin/python -m vortexcode.mcp.remote_server"
+    ssh_options:
+      - "-o"
+      - "BatchMode=yes"
+      - "-o"
+      - "ConnectTimeout=10"
+      - "-o"
+      - "StrictHostKeyChecking=accept-new"
+    timeout: 30
+    enabled: true

@@ -91,6 +91,10 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec("web_read", "Система", 'web_read "<url>"', "Прочитать веб-страницу."),
     ToolSpec("web_check", "Система", 'web_check "<url>"', "Проверить URL: HTTP-статус, тип, размер файла."),
     ToolSpec("web_download", "Система", 'web_download "<url>" [папка|файл]', "Скачать файл из интернета на диск."),
+    # --- MCP (Model Context Protocol, включая SSH-транспорт) ---
+    ToolSpec("mcp_list", "MCP", "mcp_list", "Список MCP-серверов и доступных инструментов (SSH/stdio)."),
+    ToolSpec("mcp_connect", "MCP", 'mcp_connect [сервер]', "Подключить настроенные MCP-серверы (в т.ч. по SSH)."),
+    ToolSpec("mcp_call", "MCP", 'mcp_call "<сервер>.<инструмент>" \'{"arg":"value"}\'', "Вызвать инструмент MCP-сервера."),
     # --- Lean / cyber (optional) ---
     ToolSpec("lean_check", "Lean", 'lean_check "<file.lean>"', "Проверка Lean 4."),
     ToolSpec("vuln_scan", "Cyber", 'vuln_scan "<path>"', "Аудит уязвимостей/секретов."),
@@ -132,6 +136,15 @@ def render_tools_prompt() -> str:
     for group, specs in tools_by_group().items():
         names = ", ".join(f"`{s.name}`" for s in specs)
         lines.append(f"- {group}: {names}")
+    try:
+        from vortexcode.mcp import get_mcp_manager
+
+        mcp_summary = get_mcp_manager().prompt_summary()
+        if mcp_summary:
+            lines.append("MCP:")
+            lines.extend("  " + row for row in mcp_summary.splitlines())
+    except Exception:
+        pass
     lines.append(
         "На приветствия и общие вопросы без просьбы создать/изменить файл НЕ вызывай инструменты — "
         "ответь обычным текстом. В write_file запрещены заглушки, TODO и pass. "

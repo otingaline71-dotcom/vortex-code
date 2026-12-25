@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from textual.widgets import ContentSwitcher, DataTable, Input, Select, Static
+from textual.widgets import ContentSwitcher, DataTable, Input, Select, Static, TextArea
 
 from vortexcode.launcher.options import LaunchOptions
 from vortexcode.launcher.parser import build_parser
@@ -17,6 +17,7 @@ from vortexcode.run.textual_shell import VortexTextualApp
 class _Memory:
     def __init__(self) -> None:
         self.switched: list[str] = []
+        self.created: list[str | None] = []
         self.chats = [
             {
                 "num": 2,
@@ -57,6 +58,24 @@ class _Memory:
         for chat in self.chats:
             chat["active"] = chat["id"] == target
         return {"chat_num": 1, "chat_title": "First chat"}
+
+    def create_chat(self, title: str | None = None) -> dict[str, object]:
+        self.created.append(title)
+        label = title or f"Чат #{len(self.chats) + 1}"
+        new_chat = {
+            "num": len(self.chats) + 1,
+            "id": f"chat_{len(self.chats) + 1}",
+            "title": label,
+            "turns": 0,
+            "files": 0,
+            "updated_at": "2026-12-25 20:45:00",
+            "last_preview": "",
+            "active": True,
+        }
+        for chat in self.chats:
+            chat["active"] = False
+        self.chats.append(new_chat)
+        return {"chat_num": new_chat["num"], "chat_title": label}
 
 
 class _Registry:
@@ -272,6 +291,171 @@ def test_unported_legacy_command_offers_classic_shell_handoff(tmp_path: Path) ->
     assert notices
     assert "/legacy" in notices[-1]
     assert not app._busy
+
+
+def test_enter_sends_message_and_shift_enter_adds_newline(tmp_path: Path) -> None:
+    calls: list[tuple[str, str]] = []
+    runtime = _runtime(tmp_path / "workspace")
+    app = VortexTextualApp(
+        runtime,
+        workspace_dir=tmp_path / "workspace",
+        task_runner=lambda prompt, mode: calls.append((prompt, mode)) or "ok",
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.press("ctrl+2")
+            area = app.query_one("#prompt-input", TextArea)
+            area.focus()
+            area.text = "строка 1"
+            await pilot.press("shift+enter")
+            await pilot.press("shift+enter")
+            await pilot.pause(0.1)
+            assert "\n" in area.text
+            assert calls == []
+            area.text = "привет по Enter"
+            await pilot.press("enter")
+            await pilot.pause(0.25)
+            assert calls == [("привет по Enter", "hybrid")]
+            assert area.text == ""
+
+    asyncio.run(exercise())
+
+
+def test_new_chat_command_and_button_reset_session(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path / "workspace")
+    app = VortexTextualApp(
+        runtime,
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+    memory = runtime.env.memory
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            assert app.TITLE == "Аарон АИ"
+            await pilot.press("ctrl+2")
+            area = app.query_one("#prompt-input", TextArea)
+            area.text = "/new Тестовый чат"
+            await pilot.pause(0.15)
+            await pilot.press("enter")
+            await pilot.pause(0.2)
+            assert memory.created[-1] == "Тестовый чат"
+            assert app.query_one("#pages", ContentSwitcher).current == "page-chat"
+            assert area.text == ""
+            await pilot.click("#new-chat-button")
+            await pilot.pause(0.2)
+            assert len(memory.created) == 2
+            await pilot.press("ctrl+1")
+            await pilot.click("#action-chat")
+            await pilot.pause(0.2)
+            assert len(memory.created) == 3
+
+    asyncio.run(exercise())
+
+
+def test_update_command_notifies_about_github_update(tmp_path: Path, monkeypatch) -> None:
+    import vortexcode.tools.self_update as self_update
+
+    calls: list[bool] = []
+
+    def fake_run_self_update(env=None, repo_root=None, *, check_only=False, reinstall=True):
+        calls.append(check_only)
+        report = self_update.UpdateReport(
+            repo_root=tmp_path,
+            remote_url="https://github.com/otingaline71-dotcom/vortex-code.git",
+            local_commit="aaaaaaaaaaaa",
+            remote_commit="bbbbbbbbbbbb",
+            behind=1,
+            latest_subject="feat: new upstream commit",
+        )
+        report.add("git fetch", "ok", "upstream origin/main; доступно новых коммитов: 1")
+        return report
+
+    monkeypatch.setattr(self_update, "run_self_update", fake_run_self_update)
+    runtime = _runtime(tmp_path / "workspace")
+    app = VortexTextualApp(
+        runtime,
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+    notices: list[str] = []
+    panels: list[str] = []
+    app.notify = lambda message, **_kwargs: notices.append(str(message))
+    original_write_panel = app._write_panel
+
+    def capture_panel(title: str, content, border: str) -> None:
+        panels.append(str(title))
+        original_write_panel(title, content, border)
+
+    app._write_panel = capture_panel
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.press("ctrl+2")
+            area = app.query_one("#prompt-input", TextArea)
+            area.focus()
+            area.text = "/update check"
+            await pilot.pause(0.15)
+            await pilot.press("enter")
+            await pilot.pause(0.4)
+            assert calls == [True]
+            assert any("Найдено обновлений: 1" in note for note in notices)
+            assert any("НАЙДЕНО ОБНОВЛЕНИЕ" in title for title in panels)
+
+    asyncio.run(exercise())
+
+
+def test_slash_command_menu_filters_selects_and_executes(tmp_path: Path) -> None:
+    from textual.widgets import Static
+
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.press("ctrl+2")
+            area = app.query_one("#prompt-input", TextArea)
+            area.focus()
+            area.text = "/"
+            await pilot.pause(0.15)
+            menu = app.query_one("#command-menu", Static)
+            assert app._command_menu_visible
+            assert "visible" in menu.classes
+            assert "/help" in [item[0] for item in app._command_items]
+            assert any(item[0] == "/prize-key" for item in app._command_items)
+
+            area.text = "/mo"
+            await pilot.pause(0.15)
+            assert [item[0] for item in app._command_items] == ["/mode", "/models", "/model"]
+            await pilot.press("down")
+            await pilot.press("tab")
+            await pilot.pause(0.15)
+            assert area.text == "/models"
+            assert not app._command_menu_visible
+
+            before = len(app.query_one("#transcript").lines)
+            area.text = "/help"
+            await pilot.pause(0.15)
+            await pilot.press("enter")
+            await pilot.pause(0.2)
+            assert area.text == ""
+            assert not app._command_menu_visible
+            assert len(app.query_one("#transcript").lines) > before
+
+            area.text = "/"
+            await pilot.pause(0.15)
+            assert app._command_menu_visible
+            await pilot.press("escape")
+            await pilot.pause(0.15)
+            assert not app._command_menu_visible
+            assert app.is_running
+
+    asyncio.run(exercise())
 
 
 def test_textual_chat_uses_injected_task_runner(tmp_path: Path) -> None:

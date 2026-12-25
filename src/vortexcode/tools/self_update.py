@@ -1,10 +1,10 @@
 """
 Self-update support for VortexCode.
 
-Выполняет обновление самого харнеса: ``git pull --ff-only`` из каталога
-репозитория (а не из рабочей папки пользователя), переустановку пакета
-``pip install -e .`` (обновляет скрипты ``vortex`` / ``vortexcode``) и
-перезагрузку встроенных и пользовательских плагинов.
+Проверяет удалённый GitHub-репозиторий (``git fetch``), сообщает о найденных
+обновлениях и выполняет ``git pull --ff-only`` из каталога репозитория (а не из
+рабочей папки пользователя), переустанавливает пакет ``pip install -e .`` и
+перезагружает встроенные и пользовательские плагины.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from typing import Any
 from vortexcode import REPO_ROOT, __version__
 
 _STATUS_ICONS = {"ok": "✅", "skip": "ℹ️", "fail": "❌"}
+DEFAULT_GITHUB_REPO = "otingaline71-dotcom/vortex-code"
 
 
 @dataclass
@@ -35,11 +36,20 @@ class UpdateReport:
     version_before: str = __version__
     version_after: str = __version__
     behind: int | None = None
+    remote_url: str = ""
+    branch: str = ""
+    local_commit: str = ""
+    remote_commit: str = ""
+    latest_subject: str = ""
     steps: list[UpdateStep] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return all(step.status != "fail" for step in self.steps)
+
+    @property
+    def update_available(self) -> bool:
+        return bool(self.behind and self.behind > 0)
 
     def add(self, name: str, status: str = "ok", detail: str = "") -> UpdateStep:
         step = UpdateStep(name=name, status=status, detail=detail)
@@ -85,6 +95,18 @@ def _upstream_ref(repo: Path) -> str | None:
     return None
 
 
+def _remote_url(repo: Path) -> str:
+    code, out, _ = _run(["git", "remote", "get-url", "origin"], repo, timeout=10)
+    if code == 0 and out:
+        return out.splitlines()[0].strip()
+    return f"https://github.com/{DEFAULT_GITHUB_REPO}.git"
+
+
+def _rev_parse(repo: Path, ref: str) -> str:
+    code, out, _ = _run(["git", "rev-parse", ref], repo, timeout=10)
+    return out.splitlines()[0].strip() if code == 0 and out else ""
+
+
 def _read_version(repo: Path) -> str | None:
     pyproject = repo / "pyproject.toml"
     if not pyproject.is_file():
@@ -98,13 +120,14 @@ def _read_version(repo: Path) -> str | None:
 
 
 def check_for_updates(repo_root: Path | None = None) -> UpdateReport:
-    """Проверить наличие обновлений в upstream без изменения файлов."""
+    """Проверить наличие обновлений в upstream на GitHub без изменения файлов."""
     repo = Path(repo_root or REPO_ROOT).resolve()
     report = UpdateReport(repo_root=repo)
     report.version_before = report.version_after = _read_version(repo) or __version__
+    report.remote_url = _remote_url(repo)
 
     if not (repo / ".git").is_dir():
-        report.add("git", "skip", "не git-репозиторий — проверка обновлений недоступна")
+        report.add("git fetch", "skip", "не git-репозиторий — проверка обновлений недоступна")
         return report
 
     code, out, err = _run(
@@ -121,6 +144,14 @@ def check_for_updates(repo_root: Path | None = None) -> UpdateReport:
     if upstream is None:
         report.add("git fetch", "skip", "upstream не настроен (нет origin/main)")
         return report
+    report.branch = upstream
+    report.local_commit = _rev_parse(repo, "HEAD")
+    report.remote_commit = _rev_parse(repo, upstream)
+    subject_code, subject_out, _ = _run(
+        ["git", "log", "-1", "--pretty=%h %s", upstream], repo, timeout=10
+    )
+    if subject_code == 0:
+        report.latest_subject = subject_out.strip()[:200]
 
     code, out, err = _run(["git", "rev-list", "--count", f"HEAD..{upstream}"], repo, timeout=15)
     if code != 0:
@@ -137,7 +168,11 @@ def check_for_updates(repo_root: Path | None = None) -> UpdateReport:
     elif report.behind == 0:
         report.add("git fetch", "ok", f"upstream {upstream}; обновлений нет")
     else:
-        report.add("git fetch", "ok", f"upstream {upstream}; доступно новых коммитов: {report.behind}")
+        report.add(
+            "git fetch",
+            "ok",
+            f"upstream {upstream}; доступно новых коммитов: {report.behind}",
+        )
     return report
 
 
@@ -169,7 +204,7 @@ def run_self_update(
     check_only: bool = False,
     reinstall: bool = True,
 ) -> UpdateReport:
-    """Обновить VortexCode. При ``check_only`` только проверить upstream."""
+    """Проверить GitHub и обновить VortexCode. При ``check_only`` только проверить."""
     repo = Path(repo_root or REPO_ROOT).resolve()
     if check_only:
         return check_for_updates(repo)
@@ -177,10 +212,21 @@ def run_self_update(
     report = UpdateReport(repo_root=repo)
     report.version_before = _read_version(repo) or __version__
 
-    if not (repo / ".git").is_dir():
-        report.add("git pull", "skip", "не git-репозиторий — шаг пропущен")
-    elif _upstream_ref(repo) is None:
-        report.add("git pull", "skip", "upstream не настроен (нет origin/main)")
+    check = check_for_updates(repo)
+    report.remote_url = check.remote_url
+    report.branch = check.branch
+    report.local_commit = check.local_commit
+    report.remote_commit = check.remote_commit
+    report.latest_subject = check.latest_subject
+    report.behind = check.behind
+    report.steps.extend(check.steps)
+
+    if not (repo / ".git").is_dir() or _upstream_ref(repo) is None:
+        report.add("git pull", "skip", "обновление невозможно: нет git upstream")
+    elif not check.ok:
+        report.add("git pull", "skip", "проверка GitHub не удалась — обновление не применялось")
+    elif check.behind == 0:
+        report.add("git pull", "skip", "обновлений нет — установлена актуальная версия")
     else:
         code, out, err = _run(
             ["git", "pull", "--ff-only"],
@@ -189,12 +235,12 @@ def run_self_update(
             env_extra={"GIT_TERMINAL_PROMPT": "0"},
         )
         if code == 0:
-            last_line = out.splitlines()[-1] if out else "уже актуально"
+            last_line = out.splitlines()[-1] if out else "обновлено"
             report.add("git pull", "ok", last_line)
         else:
             report.add("git pull", "fail", err or out or "git pull завершился с ошибкой")
 
-    if reinstall:
+    if reinstall and report.ok and (report.behind or 0) > 0:
         code, out, err = _run(
             [
                 sys.executable,
@@ -244,7 +290,17 @@ def format_update_report(report: UpdateReport) -> str:
         version_line = f"Версия: {report.version_before}"
     else:
         version_line = f"Версия: {report.version_before} → {report.version_after}"
-    lines = [version_line, ""]
+    lines = [version_line]
+    if report.remote_url:
+        lines.append(f"GitHub: {report.remote_url}")
+    if report.local_commit or report.remote_commit:
+        local_short = report.local_commit[:10] or "—"
+        remote_short = report.remote_commit[:10] or "—"
+        commit_line = f"Коммит: {local_short} → {remote_short}"
+        if report.latest_subject:
+            commit_line += f" · {report.latest_subject}"
+        lines.append(commit_line)
+    lines.append("")
     for step in report.steps:
         icon = _STATUS_ICONS.get(step.status, "•")
         detail = step.detail or step.status

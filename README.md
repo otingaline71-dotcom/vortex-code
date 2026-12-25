@@ -376,18 +376,42 @@ Downloads · Active Sessions · Settings**. Верхняя панель с ло�
   провайдер их вернул, иначе — ссылка на официальные лимиты. При 429/402 есть cooldown,
   автоматический failover и настраиваемая резервная модель.
 
-### Свой провайдер и лучшая модель
+### Аарон АИ, призовые ключи и MCP по SSH
 
-В **Cloud AI** есть форма «Добавить провайдера» (и команда `/provider add` в TUI):
+Подключение собственного провайдера переработано в призовой сценарий:
 
-- OpenRouter — Claude / GPT / Gemini / DeepSeek и другие модели через один ключ;
-- DeepSeek (официальный API, пресет `deepseek-chat`);
-- OpenAI, локальный Ollama, LM Studio и любой другой OpenAI-compatible endpoint.
+- Сайт купонов из двух связанных страниц разворачивается **отдельно на ноутбуке**
+  `192.168.8.75` в `~/vortexcode-prizes` через Cloudflare Tunnel
+  (`scripts/deploy_remote.sh`), а сам VortexCode, модель и MCP работают из проекта
+  `vortex-code-main`:
+  1. `/` (страница выдачи купона) автоматически создаёт одноразовый купон и
+     перенаправляет на страницу выигрыша;
+  2. `/win` показывает уведомление о выигрыше и выдаёт «мой фирменный ключ»;
+  3. `POST /api/prize/verify` позволяет локальному VortexCode проверить, что ключ
+     выдан именно этой страницей (по SHA-256).
+- В интерфейсе приложения (**Cloud AI → Призовые ключи**, TUI → «Модели»,
+  команды `/prize-key`, `vortex model prize-key`) принимаются **только ключи,
+  выданные страницей выигрыша**. Ссылка на страницу купона берётся из
+  `.vortex_memory/prize_tunnel_url.txt` (обновляется скриптом развёртывания).
+- Валидный призовой ключ проверяется реальным запросом и автоматически:
+  сохраняется в защищённом хранилище, активирует модель **«Аарон АИ»** как
+  основную и поднимает настроенное **MCP-подключение**.
+- MCP-клиент (`src/vortexcode/mcp/`) поддерживает локальный `stdio` и
+  **SSH-транспорт** (JSON-RPC 2.0 поверх stdin/stdout SSH-процесса). В проект
+  входит удалённый MCP-сервер `vortexcode.mcp.remote_server` с инструментами
+  `remote_info`, `remote_project_status`, `remote_read_file`, `remote_shell`
+  (с guardrails). В агенте доступны команды `mcp_list`, `mcp_connect`,
+  `mcp_call`; в TUI — `/mcp [connect]`, в CLI — `vortex mcp status|connect|tools|call`.
+- Конфигурация MCP: `config/mcp.yaml` и `.vortex_memory/mcp/servers.json`
+  (переменные `VORTEX_REMOTE_SSH`, `VORTEX_REMOTE_DIR`, `VORTEX_MCP_CONFIG`).
+  VortexCode сам создаёт локальный self-MCP сервер `vortex-self` (stdio) и
+  автоматически подключает настроенные MCP-серверы при старте активной модели.
 
-Укажи `Base URL`, ID модели, ключ (хранится в keyring/защищённом файле) и контекст.
-После `Test` нажми `Connect` — модель появится в реестре, в `/mp` и станет активной.
-Внутренние credentials самого ассистента не выдаются; используется твой собственный
-ключ провайдера (OpenRouter/DeepSeek/OpenAI и т.п.).
+```bash
+./scripts/deploy_remote.sh          # сайт купонов на ноутбук 192.168.8.75
+python3 main.py server --port 8765  # локальный VortexCode + Model Center
+# UI: http://127.0.0.1:8765/model-center
+```
 
 ### Google Colab Autopilot
 
@@ -440,6 +464,10 @@ POST /api/model-center/models/{id}/activate|test
 POST /api/model-center/local/launch|stop
 POST /api/model-center/cloud/key|check|connect|refresh
 GET  /api/model-center/cloud/providers
+GET  /api/model-center/aaron/state
+POST /api/model-center/prize-key          {"key":"<мой фирменный ключ>"}
+GET  /api/model-center/mcp/status
+POST /api/model-center/mcp/activate|call  {"name":"<сервер.инструмент>","arguments":{}}
 POST /api/model-center/colab/install|auth/start|auth/code|auth/wait|launch|stop|...
 GET  /api/model-center/colab/sessions|catalog|status
 POST /api/model-center/notebooks/import|launch|stop|connect
@@ -453,7 +481,9 @@ GET  /api/model-center/jobs|events|settings
 ### Данные и настройки
 
 - Состояние: `.vortex_memory/model_center/` (реестр, настройки, события, загрузки,
-  notebook-копии, Colab-runs, логи). Модели по умолчанию: `~/.vortexcode/models`
+  notebook-копии, Colab-runs, логи), призовые ключи — `.vortex_memory/prizes.sqlite3`,
+  ссылка на сайт купонов — `.vortex_memory/prize_tunnel_url.txt`, MCP —
+  `.vortex_memory/mcp/`. Модели по умолчанию: `~/.vortexcode/models`
   (`VORTEX_MODELS_DIR`), можно изменить в Settings.
 - Настройки сохраняются атомарно и не перезаписываются без действия пользователя.
 - **Уровень рассуждений**: `off/low/medium/high` в Settings веб-панели или `/thinking high` в TUI.

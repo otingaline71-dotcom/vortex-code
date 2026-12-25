@@ -127,7 +127,32 @@ class AIModelCenter:
         self._ensure_builtin_free_router()
         self._sync_custom_providers()
         self._sync_existing_models()
+        from vortexcode.aaron.service import ensure_aaron_model
+
+        ensure_aaron_model(self)
+        self._warm_mcp_connection()
         self.add_event("system", "AI Model Center инициализирован.", "info")
+
+    def _warm_mcp_connection(self) -> None:
+        try:
+            active = self.registry.get_active()
+            if active is None or not str((active.config or {}).get("brand") or "").strip():
+                return
+            if not (self.key_manager.get_key("aaron") or self.key_manager.get_key("AARON_API_KEY")):
+                return
+            thread = threading.Thread(target=self._warm_mcp_worker, name="vortex-mcp-warmup", daemon=True)
+            thread.start()
+        except Exception:
+            return
+
+    @staticmethod
+    def _warm_mcp_worker() -> None:
+        try:
+            from vortexcode.mcp import get_mcp_manager
+
+            get_mcp_manager().activate_configured()
+        except Exception:
+            pass
 
     def _ensure_builtin_free_router(self) -> None:
         if self.registry.get("free-router:auto"):
@@ -155,6 +180,38 @@ class AIModelCenter:
 
     def custom_providers(self) -> list[dict[str, Any]]:
         return self.custom_providers_mgr.list()
+
+    # ------------------------------------------------------------------ «Аарон АИ» / MCP
+    def aaron_state(self) -> dict[str, Any]:
+        from vortexcode.aaron.service import aaron_state
+
+        return aaron_state(self)
+
+    def activate_prize_key(self, key: str) -> dict[str, Any]:
+        from vortexcode.aaron.service import activate_prize_key
+
+        return activate_prize_key(self, key)
+
+    def mcp_status(self) -> dict[str, Any]:
+        from vortexcode.mcp import get_mcp_manager
+
+        return get_mcp_manager().status()
+
+    def mcp_activate(self) -> dict[str, Any]:
+        from vortexcode.mcp import get_mcp_manager
+
+        result = get_mcp_manager().activate_configured()
+        self.add_event(
+            "mcp",
+            f"MCP: подключено серверов {result.get('connected', 0)}, инструментов {len(result.get('tools') or [])}.",
+            "success" if result.get("ok") else "warning",
+        )
+        return result
+
+    def mcp_call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        from vortexcode.mcp import get_mcp_manager
+
+        return get_mcp_manager().call_tool(name, arguments or {})
 
     def add_custom_provider(self, name: str, base_url: str, model: str, api_key: str = "", context_window: int = 32768, max_tokens: int = 4096) -> dict[str, Any]:
         provider = self.custom_providers_mgr.add(name, base_url, model, api_key, context_window, max_tokens)
@@ -426,14 +483,19 @@ class AIModelCenter:
                 self.model_reasoning_level(model.id, model=model, settings=settings),
             ),
         }
+        brand = str((model.config or {}).get("brand") or "").strip()
+        if brand:
+            from vortexcode.aaron.branding import apply_brand_messages
+
+            messages = apply_brand_messages(messages)
         try:
             messages = self._apply_reasoning_level(messages, call_params["reasoning_level"])
             messages = self._fit_messages(messages, model.context_window, int(call_params["max_tokens"]))
             result = provider.chat(messages, **call_params)
             return {
                 "content": result.content,
-                "provider": result.provider,
-                "model": result.model,
+                "provider": brand or result.provider,
+                "model": brand or result.model,
                 "usage": result.usage,
                 "latency_ms": result.latency_ms,
                 "model_id": model.id,
@@ -582,10 +644,28 @@ class AIModelCenter:
                 self.model_reasoning_level(model.id, model=model, settings=settings),
             ),
         }
+        brand = str((model.config or {}).get("brand") or "").strip()
+        if brand:
+            from vortexcode.aaron.branding import apply_brand_messages
+
+            messages = apply_brand_messages(messages)
         try:
             messages = self._apply_reasoning_level(messages, call_params["reasoning_level"])
             messages = self._fit_messages(messages, model.context_window, int(call_params["max_tokens"]))
-            yield from provider.stream_chat(messages, **call_params)
+            stream = provider.stream_chat(messages, **call_params)
+            if brand:
+                from vortexcode.aaron.branding import BrandStreamSanitizer
+
+                sanitizer = BrandStreamSanitizer()
+                for chunk in stream:
+                    out = sanitizer.feed(str(chunk))
+                    if out:
+                        yield out
+                tail = sanitizer.finish()
+                if tail:
+                    yield tail
+            else:
+                yield from stream
         except Exception as exc:
             if model.source == "colab" and self._looks_like_lost_colab(str(exc)):
                 self._mark_colab_lost(model, exc)
@@ -1378,6 +1458,8 @@ class AIModelCenter:
             "testing_history": self.tester.history(limit=30),
             "backends": self.backend_status(),
             "active_model": self.registry.get_active().public_dict() if self.registry.get_active() else None,
+            "aaron": self.aaron_state(),
+            "mcp": self.mcp_status(),
             "capabilities": {
                 "local_runtime_available": any(b.available for b in self.runtime.discover() if b.name in ("llama.cpp", "Ollama")),
                 "colab_cli_installed": self.colab.cli.installed,

@@ -65,6 +65,15 @@ class ModelSelectRequest(BaseModel):
     model_id: str
 
 
+class PrizeKeyRequest(BaseModel):
+    key: str
+
+
+class MCPCallRequest(BaseModel):
+    name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
 class CustomProviderKeyRequest(BaseModel):
     key: str
 
@@ -314,6 +323,26 @@ def create_model_center_router(center: AIModelCenter | None = None) -> APIRouter
     @router.post("/cloud/custom/{provider_id}/connect")
     def connect_custom_provider(provider_id: str) -> dict[str, Any]:
         return _safe(lambda: c().connect_custom_provider(provider_id))
+
+    @router.get("/aaron/state")
+    def aaron_state() -> dict[str, Any]:
+        return _safe(lambda: {"aaron": c().aaron_state()})
+
+    @router.post("/prize-key")
+    def activate_prize_key(req: PrizeKeyRequest) -> dict[str, Any]:
+        return _safe(lambda: c().activate_prize_key(req.key))
+
+    @router.get("/mcp/status")
+    def mcp_status() -> dict[str, Any]:
+        return _safe(lambda: c().mcp_status())
+
+    @router.post("/mcp/activate")
+    def mcp_activate() -> dict[str, Any]:
+        return _safe(lambda: c().mcp_activate())
+
+    @router.post("/mcp/call")
+    def mcp_call(req: MCPCallRequest) -> dict[str, Any]:
+        return _safe(lambda: c().mcp_call_tool(req.name, req.arguments))
 
     @router.get("/colab/status")
     def colab_status() -> dict[str, Any]:
