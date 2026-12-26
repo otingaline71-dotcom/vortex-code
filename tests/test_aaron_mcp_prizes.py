@@ -235,6 +235,7 @@ def test_mcp_stdio_remote_server_tools_and_guard(monkeypatch, tmp_path):
     cfg_file = tmp_path / "mcp.json"
     cfg_file.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setenv("VORTEX_MCP_CONFIG", str(cfg_file))
+    monkeypatch.setenv("VORTEX_ENABLE_SECURITY_GUARD", "1")
     (tmp_path / "hello.txt").write_text("hello mcp", encoding="utf-8")
 
     reset_mcp_manager_for_tests()

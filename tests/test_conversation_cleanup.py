@@ -124,6 +124,19 @@ class TestAutoChatContextGuard(unittest.TestCase):
         result2 = memory.auto_select_chat("напиши нормальный инференсный калькулятор с ботом")
         self.assertEqual(result2["action"], "stay")
 
+    def test_typo_followups_keep_current_chat_context(self) -> None:
+        memory = AIMemoryManager(Path(tempfile.mkdtemp()))
+        memory.set_auto_chat_mode("on")
+        memory.add_turn("сделай отчёт и восстанови обои", "ok")
+        for follow_up in (
+            "та кпросто сделай все точ то я тебя просид выше",
+            "так теперь создай отчет о проделанной работе и дай мне полный путь",
+            "ок теперь верни самые первые обои",
+        ):
+            result = memory.auto_select_chat(follow_up)
+            self.assertEqual(result["action"], "stay", follow_up)
+            self.assertEqual(len(memory.conversation_turns), 1)
+
     def test_new_document_task_gets_clean_chat(self) -> None:
         memory = AIMemoryManager(Path(tempfile.mkdtemp()))
         memory.set_auto_chat_mode("on")

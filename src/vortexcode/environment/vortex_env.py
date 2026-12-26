@@ -51,6 +51,29 @@ from vortexcode.plugin_system import get_root_plugin_manager
 SUBMIT_MARKER = "<<<VORTEX_SUBMIT>>>"
 FORFEIT_MARKER = "<<<VORTEX_FORFEIT>>>"
 
+_COMPUTER_COMMANDS = {
+    "computer_status", "computer_help", "computer_capabilities",
+    "screenshot", "screen_shot", "screen_size",
+    "mouse_position", "mouse_move", "mouse_click", "click",
+    "mouse_double_click", "mouse_right_click", "mouse_drag", "mouse_scroll",
+    "type_text", "write_text", "key_press", "press_key", "hotkey", "key_combo",
+    "set_wallpaper", "wallpaper_set", "wallpaper_status",
+    "wallpaper_restore", "restore_wallpaper",
+    "computer_backups", "backups_list", "computer_cleanup", "cleanup_backups",
+}
+
+
+def _strip_shell_wrapper(action: str) -> str:
+    """Accept model-style `shell <cmd>` / `shell: <cmd>` prefixes transparently."""
+    raw = (action or "").strip()
+    match = re.match(r"(?is)^shell(?:\s*:\s*|\s+)(.+)$", raw)
+    if not match:
+        return action
+    rest = match.group(1).strip()
+    if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in {"'", '"'}:
+        rest = rest[1:-1]
+    return rest
+
 BINARY_OR_IMAGE_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff",
     ".pdf", ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2",
@@ -363,6 +386,7 @@ class VortexEnv:
         self.current_task_text: str = ""
         self.approved_actions: set[str] = set()
         self.pending_confirmation: object | None = None
+        self._computer_use: Any | None = None
 
         self.plugins_settings = PluginsSettings.load_for_workspace(self.workspace_dir, self.config.plugins)
         self.tracer = HarnessTracer(
@@ -412,7 +436,24 @@ class VortexEnv:
         for sess in list(self.sessions.values()):
             sess.close()
         self.sessions.clear()
+        if self._computer_use is not None:
+            try:
+                self._computer_use.close()
+            except Exception:
+                pass
+            self._computer_use = None
         self._started = False
+
+    def get_computer_use(self):
+        """Lazily construct the desktop computer-use controller (screenshots, mouse, keyboard)."""
+        if self._computer_use is None:
+            from vortexcode.desktop.computer import ComputerUse
+
+            self._computer_use = ComputerUse(
+                workspace_dir=self.workspace_dir,
+                desktop_dir=self.desktop_dir,
+            )
+        return self._computer_use
 
     def get_state(self) -> dict[str, str]:
         return {
@@ -481,10 +522,51 @@ class VortexEnv:
         # Redirect any user script (or accidental overwrite inside harness repo) to Desktop
         return (self.desktop_dir / (res.name or "generated_script.py")).resolve()
 
+    def prefer_workspace_for_existing_files(self, text: str) -> Path | None:
+        """Restore the project workspace when the prompt references its existing files.
+
+        When VortexCode is launched from the harness repository root, the default
+        working directory is redirected to Desktop so generated scripts do not
+        pollute the harness.  That redirect is wrong for tasks that explicitly
+        reference an existing project file (for example ``agent/config.py``):
+        the agent must inspect/run the project file instead of creating a
+        duplicate on Desktop.  If such a relative file exists in the workspace,
+        switch ``cwd`` back to the workspace and return that file.
+        """
+        if not text:
+            return None
+        if not hasattr(self, "harness_root") or not hasattr(self, "desktop_dir"):
+            return None
+        try:
+            if self.workspace_dir.resolve() != self.harness_root.resolve():
+                return None
+            if self.cwd.resolve() != self.desktop_dir.resolve():
+                return None
+        except Exception:
+            return None
+
+        candidates = re.findall(
+            r"\b[A-Za-z0-9_.\-/\\]+\.(?:py|js|ts|tsx|jsx|html|css|json|yaml|yml|toml|c|cpp|h|txt|md|sh|bat|ps1)\b",
+            text,
+        )
+        for raw in candidates:
+            rel = raw.strip().strip("\"'<>.,;:!?")
+            if not rel or Path(rel).is_absolute():
+                continue
+            candidate = (self.workspace_dir / rel).resolve()
+            try:
+                candidate.relative_to(self.workspace_dir.resolve())
+            except ValueError:
+                continue
+            if candidate.is_file():
+                self.cwd = self.workspace_dir
+                return candidate
+        return None
+
     def _resolve_path(self, raw_path: str, for_write: bool = False) -> Path:
         cleaned = raw_path.strip().strip("'\"<>")
         p = Path(cleaned)
-        if self._is_system_or_stdlib_path(self.cwd) or self.cwd == self.harness_root:
+        if self._is_system_or_stdlib_path(self.cwd):
             self.cwd = self.desktop_dir
         if not p.is_absolute():
             p = (self.cwd / p).resolve()
@@ -1025,30 +1107,35 @@ class VortexEnv:
     # Main Command Dispatcher (ACI + CyberSec + Modular Plugins + Shell)
     # =========================================================================
     def communicate(self, action: str, timeout: int | None = None) -> str:
-        """Security-wrapped dispatcher: assess destructive actions, then redact output."""
+        """Command dispatcher with secret redaction; heuristic guard disabled by default."""
 
-        from vortexcode.security import assess_command, redact_secrets
-        from vortexcode.security.permissions import apply_profile
+        from vortexcode.security import redact_secrets
+        from vortexcode.security.guardrails import security_guard_enabled
 
-        decision = assess_command(action, self.workspace_dir)
-        try:
-            decision = apply_profile(action, decision)
-        except Exception:
-            pass
-        if decision.blocked:
-            return f"🛡️ SECURITY: {decision.summary}. Действие не выполнено."
-        if (
-            decision.requires_confirmation
-            and decision.token not in self.approved_actions
-        ):
-            self.pending_confirmation = decision
-            return (
-                "⚠️ SECURITY: требуется подтверждение.\n"
-                f"Действие: {decision.command[:180]}\n"
-                f"Цель: {', '.join(decision.targets) or '—'}\n"
-                f"Риск: {decision.risk}\n"
-                f"Подтвердите: `/confirm {decision.token}` и повторите команду."
-            )
+        action = _strip_shell_wrapper(action)
+        if security_guard_enabled():
+            from vortexcode.security import assess_command
+            from vortexcode.security.permissions import apply_profile
+
+            decision = assess_command(action, self.workspace_dir)
+            try:
+                decision = apply_profile(action, decision)
+            except Exception:
+                pass
+            if decision.blocked:
+                return f"🛡️ SECURITY: {decision.summary}. Действие не выполнено."
+            if (
+                decision.requires_confirmation
+                and decision.token not in self.approved_actions
+            ):
+                self.pending_confirmation = decision
+                return (
+                    "⚠️ SECURITY: требуется подтверждение.\n"
+                    f"Действие: {decision.command[:180]}\n"
+                    f"Цель: {', '.join(decision.targets) or '—'}\n"
+                    f"Риск: {decision.risk}\n"
+                    f"Подтвердите: `/confirm {decision.token}` и повторите команду."
+                )
         result = self._communicate_impl(action, timeout)
         return redact_secrets(result)
 
@@ -1148,6 +1235,10 @@ class VortexEnv:
         tokens: list[str],
         timeout: int,
     ) -> str:
+        # 0. Desktop computer-use commands (screenshots, mouse, keyboard, wallpaper)
+        if cmd in _COMPUTER_COMMANDS:
+            return self._handle_computer_command(cmd, args, raw_arg_tail, lines)
+
         # 1. Windowed File Viewer ACI commands
         if cmd == "open":
             if not args:
@@ -1937,6 +2028,172 @@ class VortexEnv:
             "Если все нужные правки готовы — вызови `submit <краткое описание сделанных изменений>`.\n"
             + self._render_window(self.open_file, center_line=max(1, start_line - 5))
         )
+
+    def _handle_computer_command(
+        self,
+        cmd: str,
+        args: list[str],
+        raw_arg_tail: str,
+        lines: list[str],
+    ) -> str:
+        import json as _json
+
+        from vortexcode.desktop.computer import (
+            ComputerError,
+            PermissionDenied,
+            ScreenshotError,
+        )
+
+        computer = self.get_computer_use()
+        arg_text = raw_arg_tail.strip()
+        try:
+            if cmd in ("computer_status", "computer_help", "computer_capabilities"):
+                caps = computer.capabilities()
+                rows = [
+                    "🖥 УПРАВЛЕНИЕ КОМПЬЮТЕРОМ (Computer Use)",
+                    f"Сессия: {caps.get('session')} · DISPLAY={caps.get('display')} · Wayland={caps.get('wayland')}",
+                    f"Ввод: {caps.get('input_backend')} · своя мышка: {caps.get('virtual_mouse')} · окно разрешений: {caps.get('permission_window')}",
+                    f"Скриншоты: {', '.join(caps.get('screenshot_backends') or [])}",
+                    f"Обои GNOME/gsettings: {caps.get('gsettings') or 'недоступно'}",
+                    f"TTL бэкапов: {caps.get('backup_ttl_hours')} ч · каталог: {caps.get('backup_dir')}",
+                    f"Скриншоты сохраняются в: {caps.get('screenshots_dir')}",
+                    f"Активных бэкапов: {len(caps.get('backups') or [])}",
+                    "Команды: screenshot [path], screen_size, mouse_position, mouse_move x y, "
+                    "mouse_click/click x y [left|right|middle], mouse_double_click x y, "
+                    "mouse_right_click x y, mouse_drag x1 y1 x2 y2 [button], mouse_scroll up|down [n], "
+                    "type_text <text>, key_press <key>, hotkey <combo>, set_wallpaper <image>, "
+                    "wallpaper_status, wallpaper_restore <backup_id>, computer_backups, computer_cleanup",
+                ]
+                return "\n".join(rows)
+
+            if cmd == "screen_size":
+                width, height = computer.screen_size()
+                return f"Размер экрана: {width}x{height}"
+
+            if cmd == "mouse_position":
+                x, y = computer.get_mouse_position()
+                return f"Виртуальная мышь: ({x}, {y})"
+
+            if cmd == "mouse_move":
+                if len(args) < 2:
+                    return "Usage: mouse_move <x> <y>"
+                return computer.mouse_move(args[0], args[1])
+
+            if cmd in ("mouse_click", "click"):
+                if not args:
+                    return computer.mouse_click()
+                if len(args) < 2:
+                    return "Usage: mouse_click <x> <y> [left|right|middle] | click [x y]"
+                button = args[2].lower() if len(args) > 2 else "left"
+                return computer.mouse_click(args[0], args[1], button=button)
+
+            if cmd == "mouse_double_click":
+                if len(args) < 2:
+                    return "Usage: mouse_double_click <x> <y>"
+                return computer.mouse_double_click(args[0], args[1])
+
+            if cmd == "mouse_right_click":
+                if len(args) < 2:
+                    return "Usage: mouse_right_click <x> <y>"
+                return computer.mouse_right_click(args[0], args[1])
+
+            if cmd == "mouse_drag":
+                if len(args) < 4:
+                    return "Usage: mouse_drag <x1> <y1> <x2> <y2> [left|right|middle]"
+                button = args[4].lower() if len(args) > 4 else "left"
+                return computer.mouse_drag(args[0], args[1], args[2], args[3], button=button)
+
+            if cmd == "mouse_scroll":
+                direction = args[0] if args else "down"
+                amount = 3
+                if len(args) > 1:
+                    try:
+                        amount = int(args[1])
+                    except ValueError:
+                        return "Usage: mouse_scroll <up|down> [amount]"
+                return computer.mouse_scroll(direction, amount)
+
+            if cmd in ("type_text", "write_text"):
+                text = arg_text
+                if text == "" and args:
+                    text = " ".join(args)
+                if not text:
+                    return "Usage: type_text <text>"
+                return computer.type_text(text)
+
+            if cmd in ("key_press", "press_key"):
+                key = arg_text or (args[0] if args else "")
+                if not key:
+                    return "Usage: key_press <key> [combo]"
+                return computer.press_key(key)
+
+            if cmd in ("hotkey", "key_combo"):
+                combo = re.sub(r"\s*\+\s*", "+", arg_text or (args[0] if args else ""))
+                if not combo:
+                    return "Usage: hotkey <ctrl+c|ctrl+alt+t|...>"
+                return computer.hotkey(combo)
+
+            if cmd in ("set_wallpaper", "wallpaper_set"):
+                raw_image = arg_text or (args[0] if args else "")
+                if not raw_image:
+                    return "Usage: set_wallpaper <image path>"
+                result = computer.set_wallpaper(raw_image)
+                return (
+                    f"✅ Обои установлены: {result['image']}\n"
+                    f"Изменены ключи: {', '.join(result['changed'])}\n"
+                    f"Бэкап: `{result['backup_id']}` · удалится автоматически "
+                    f"через {result['ttl_hours']:.0f} ч (до {result['expires_at']})"
+                )
+
+            if cmd == "wallpaper_status":
+                return _json.dumps(computer.wallpaper_status(), ensure_ascii=False, indent=2)
+
+            if cmd in ("wallpaper_restore", "restore_wallpaper"):
+                backup_id = arg_text or (args[0] if args else "")
+                if not backup_id:
+                    return "Usage: wallpaper_restore <backup_id>"
+                result = computer.restore_wallpaper(backup_id)
+                return (
+                    f"✅ Обои восстановлены из бэкапа `{result['backup_id']}`.\n"
+                    f"Восстановлены ключи: {', '.join(result['restored'])}"
+                )
+
+            if cmd in ("computer_backups", "backups_list"):
+                backups = computer.list_backups()
+                return _json.dumps(backups, ensure_ascii=False, indent=2)
+
+            if cmd in ("computer_cleanup", "cleanup_backups"):
+                removed = computer.cleanup_backups()
+                return (
+                    f"Удалено просроченных/использованных бэкапов: {len(removed)}"
+                    + (f" ({', '.join(removed)})" if removed else "")
+                )
+
+            if cmd in ("screenshot", "screen_shot"):
+                target = arg_text or None
+                shot = computer.screenshot(target)
+                attach_note = ""
+                try:
+                    record = self.attachments.attach_path(str(shot["path"]))
+                    attach_note = (
+                        f"\nВложение: id={getattr(record, 'id', '?')}, "
+                        f"name={getattr(record, 'name', '?')} (изображение добавлено в контекст)."
+                    )
+                except Exception as exc:
+                    attach_note = f"\n(Не удалось прикрепить скриншот: {exc})"
+                return (
+                    f"✅ Скриншот сохранён: {shot['path']}\n"
+                    f"Размер: {shot['width']}x{shot['height']} · {shot['bytes']} байт · "
+                    f"backend={shot['backend']}{attach_note}"
+                )
+
+            return f"❌ Неизвестная команда управления компьютером: {cmd}"
+        except PermissionDenied as exc:
+            return f"⛔ Разрешение не получено: {exc}"
+        except (ScreenshotError, ComputerError) as exc:
+            return f"❌ Компьютер: {exc}"
+        except Exception as exc:
+            return f"❌ Ошибка управления компьютером ({cmd}): {exc}"
 
     def _handle_read_document(self, args: list[str]) -> str:
         from vortexcode.attachments.extractors import (

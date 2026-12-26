@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
@@ -72,6 +74,54 @@ class TestDestructiveGuardrails(unittest.TestCase):
             self.assertTrue(assess_command("shutdown now", ws).blocked)
             self.assertTrue(assess_command("mkfs.ext4 /dev/sda1", ws).blocked)
             self.assertTrue(assess_command("echo x > /etc/passwd", ws).blocked)
+            self.assertTrue(assess_command("echo x > /dev/sda1", ws).blocked)
+
+    def test_safe_dev_null_redirects_not_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            safe_commands = (
+                'ls -la "/home/ronimakaroni/Рабочий стол/VortexProjects/computer_use_test_screenshot.png" 2>&1',
+                "ls -lat ~/.vortexcode/ 2>/dev/null | head",
+                'find /home/ronimakaroni -maxdepth 4 -name "computer_use_test_screenshot*" 2>/dev/null',
+                "ls -la /tmp/x 2>/dev/null; find /home/ronimakaroni -maxdepth 2 -name y 2>/dev/null",
+                "echo hello > /dev/null",
+                "cmd 2>/dev/fd/2",
+            )
+            for command in safe_commands:
+                decision = assess_command(command, ws)
+                self.assertFalse(decision.blocked, f"{command}: {decision.summary}")
+            # Real device/system writes must stay blocked.
+            self.assertTrue(assess_command("echo x > /dev/zero", ws).blocked)
+            self.assertTrue(assess_command("cat x > /etc/hosts", ws).blocked)
+
+    def test_temporary_guard_bypass_restores_automatically(self) -> None:
+        from vortexcode.security import (
+            guard_bypass_active,
+            temporary_guard_bypass,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            blocked_cmd = 'printf "x" > /etc/vortex-test-should-be-blocked'
+            self.assertTrue(assess_command(blocked_cmd, ws).blocked)
+            with temporary_guard_bypass("agent-run"):
+                self.assertTrue(guard_bypass_active())
+                self.assertFalse(assess_command(blocked_cmd, ws).blocked)
+                self.assertFalse(
+                    assess_command("ls -la /home/x 2>/dev/null", ws).blocked
+                )
+                # Critical destructive hard-block stays active even in bypass.
+                self.assertTrue(assess_command("rm -rf /", ws).blocked)
+                self.assertTrue(assess_command("echo x > /dev/sda1", ws).blocked)
+            self.assertFalse(guard_bypass_active())
+            self.assertTrue(assess_command(blocked_cmd, ws).blocked)
+
+            try:
+                with temporary_guard_bypass("agent-run"):
+                    raise RuntimeError("boom")
+            except RuntimeError:
+                pass
+            self.assertFalse(guard_bypass_active())
 
     def test_confirmation_required_inside_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,21 +164,54 @@ class TestEnvSecurityWrapper(unittest.TestCase):
     def test_confirmation_then_execution_and_redaction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
+            with mock.patch.dict(os.environ, {"VORTEX_ENABLE_SECURITY_GUARD": "1"}):
+                env = VortexEnv(EnvironmentConfig(workspace_dir=ws))
+                env.start()
+                try:
+                    blocked = env.communicate("rm -rf src")
+                    self.assertIn("SECURITY: требуется подтверждение", blocked)
+                    pending = env.pending_confirmation
+                    self.assertIsNotNone(pending)
+                    token = pending.token
+                    self.assertTrue(env.approve_destructive(token))
+                    retry = env.communicate("rm -rf src")
+                    self.assertNotIn("SECURITY: требуется подтверждение", retry)
+
+                    redacted = env.communicate("echo api_key=supersecret123")
+                    self.assertNotIn("supersecret123", redacted)
+                    self.assertIn("REDACTED", redacted)
+                finally:
+                    env.close()
+
+    def test_security_guard_disabled_by_default_and_shell_prefix_supported(self) -> None:
+        from vortexcode.security import security_guard_enabled
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
             env = VortexEnv(EnvironmentConfig(workspace_dir=ws))
             env.start()
             try:
-                blocked = env.communicate("rm -rf src")
-                self.assertIn("SECURITY: требуется подтверждение", blocked)
-                pending = env.pending_confirmation
-                self.assertIsNotNone(pending)
-                token = pending.token
-                self.assertTrue(env.approve_destructive(token))
-                retry = env.communicate("rm -rf src")
-                self.assertNotIn("SECURITY: требуется подтверждение", retry)
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("VORTEX_ENABLE_SECURITY_GUARD", None)
+                    self.assertFalse(security_guard_enabled())
+                    output = env.communicate(
+                        'ls -la /home/ronimakaroni 2>/dev/null | head -3; '
+                        'find /home/ronimakaroni -maxdepth 1 -name "x*" 2>/dev/null'
+                    )
+                    self.assertNotIn("SECURITY", output)
+                    self.assertNotIn("действие заблокировано", output)
 
-                redacted = env.communicate("echo api_key=supersecret123")
-                self.assertNotIn("supersecret123", redacted)
-                self.assertIn("REDACTED", redacted)
+                    shell_out = env.communicate("shell echo shell-prefix-ok")
+                    self.assertIn("shell-prefix-ok", shell_out)
+                    self.assertNotIn("command not found", shell_out)
+
+                    colon_out = env.communicate("shell: echo shell-colon-ok")
+                    self.assertIn("shell-colon-ok", colon_out)
+                    self.assertNotIn("command not found", colon_out)
+
+                    quoted_out = env.communicate('shell "echo shell-quoted-ok"')
+                    self.assertIn("shell-quoted-ok", quoted_out)
+                    self.assertNotIn("command not found", quoted_out)
             finally:
                 env.close()
 

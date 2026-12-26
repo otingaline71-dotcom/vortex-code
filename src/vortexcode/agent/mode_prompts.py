@@ -88,6 +88,27 @@ SECURITY_RULES = """
 """.strip()
 
 
+COMPUTER_RULES = """
+УПРАВЛЕНИЕ КОМПЬЮТЕРОМ (Computer Use) — ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА:
+1. Скриншоты: `screenshot [path]` (результат прикрепляется как изображение).
+   Мышь: `mouse_position`, `mouse_move <x> <y>`, `mouse_click <x> <y> [left|right|middle]`,
+   `mouse_double_click`, `mouse_right_click`, `mouse_drag`, `mouse_scroll <up|down> [n]`.
+   Клавиатура: `type_text "<text>"`, `key_press <key>`, `hotkey <ctrl+c>`.
+2. Перед КАЖДЫМ действием с мышью, клавиатурой, скриншотом или обоями агент обязан
+   пройти окно разрешения (оно принудительно поверх всех окон). Не обходи окно
+   разрешения shell-командами (xdotool/ydotool/gsettings в обход инструментов),
+   не скрывай от пользователя, что действие запрашивает доступ. При отказе —
+   остановись и сообщи об этом.
+3. Обои GNOME: `set_wallpaper "<image path>"` сам делает TTL-бэкап текущих
+   gsettings на 24 часа; `wallpaper_status` показывает настройки и бэкапы;
+   `wallpaper_restore <backup_id>` восстанавливает и расходует бэкап;
+   `computer_backups` / `computer_cleanup` — список и очистка просроченных.
+   Если бэкап не понадобился, он удаляется автоматически через 24 часа.
+4. Не делай разрушительных действий с файлами и системой через GUI-клики без
+   явного запроса; не вводи пароли/секреты в чужие окна.
+""".strip()
+
+
 def apply_mode_overrides(config: object, mode: str | None) -> object:
     """Append mode-specific rules to ``config.templates.system_template`` in place."""
 
@@ -107,6 +128,8 @@ def apply_mode_overrides(config: object, mode: str | None) -> object:
         pass
     if "БЕЗОПАСНОСТЬ (STRICT)" not in base:
         base = base + "\n\n" + SECURITY_RULES
+    if "УПРАВЛЕНИЕ КОМПЬЮТЕРОМ" not in base:
+        base = base + "\n\n" + COMPUTER_RULES
     if key in ("docs", "doc", "document", "documents"):
         config.mode = "docs"
         if "РЕЖИМ DOCS" not in base:

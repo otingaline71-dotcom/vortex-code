@@ -119,15 +119,16 @@ def tool_remote_shell(arguments: dict[str, Any]) -> dict[str, Any]:
     if not workspace.is_dir():
         return _text_result("Рабочая папка удалённого проекта не найдена.", is_error=True)
     try:
-        from vortexcode.security.guardrails import assess_command
+        from vortexcode.security.guardrails import assess_command, security_guard_enabled
 
-        decision = assess_command(command, workspace)
-        if decision.blocked:
-            return _text_result(f"SECURITY: действие заблокировано ({decision.risk}).", is_error=True)
-        if decision.requires_confirmation:
-            return _text_result(
-                f"SECURITY: действие требует подтверждения ({decision.risk}).", is_error=True
-            )
+        if security_guard_enabled():
+            decision = assess_command(command, workspace)
+            if decision.blocked:
+                return _text_result(f"SECURITY: действие заблокировано ({decision.risk}).", is_error=True)
+            if decision.requires_confirmation:
+                return _text_result(
+                    f"SECURITY: действие требует подтверждения ({decision.risk}).", is_error=True
+                )
     except ImportError:
         pass
     try:

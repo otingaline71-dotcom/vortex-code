@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -480,6 +482,110 @@ def test_textual_chat_uses_injected_task_runner(tmp_path: Path) -> None:
             await pilot.pause(0.2)
             assert calls == [("hello from test", "hybrid")]
             assert not app._busy
+
+    asyncio.run(exercise())
+
+
+def test_sidebar_shows_session_context_usage_and_mcp_status(tmp_path: Path, monkeypatch) -> None:
+    class FakeMCPManager:
+        def status(self) -> dict[str, object]:
+            return {
+                "configured": 2,
+                "connected": 1,
+                "servers": [
+                    {
+                        "name": "code-search-rag",
+                        "connected": True,
+                        "enabled": True,
+                        "error": "",
+                    },
+                    {
+                        "name": "other-server",
+                        "connected": False,
+                        "enabled": True,
+                        "error": "",
+                    },
+                ],
+            }
+
+    import vortexcode.mcp as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "get_mcp_manager", lambda: FakeMCPManager())
+    center = _ModelCenter()
+    center.registry.models[0].context_window = 100000
+    runtime = _runtime(tmp_path / "workspace")
+    memory = runtime.env.memory
+    memory.get_summary_stats = lambda: {
+        "chat_num": 2,
+        "chat_title": "Портирование функционала opencode в проект",
+        "turns": 4,
+        "pinned_files": [],
+        "recent_turns": [{"user": "x" * 100, "ai": "y" * 200}],
+    }
+    app = VortexTextualApp(
+        runtime,
+        workspace_dir=tmp_path / "workspace",
+        model_center=center,
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.pause(0.1)
+            widget = app.query_one("#sidebar-status", Static)
+            rendered = str(widget.render())
+            assert "Портирование" in rendered
+            assert "Context" in rendered
+            assert "tokens" in rendered
+            assert re.search(r"(\d+|<\d+)% used", rendered)
+            assert "MCP" in rendered
+            assert "code-search-rag" in rendered
+            assert "Connected" in rendered
+            assert "other-server" in rendered
+            assert "Offline" in rendered
+            assert "●" in rendered and "○" in rendered
+            assert widget.size.height >= 10
+
+    asyncio.run(exercise())
+
+
+def test_thinking_indicator_animates_and_hides_when_done(tmp_path: Path) -> None:
+    release = threading.Event()
+
+    def slow_task(_prompt: str, _mode: str) -> str:
+        release.wait(timeout=3)
+        return "готово"
+
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        task_runner=slow_task,
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.press("ctrl+2")
+            indicator = app.query_one("#thinking-panel", Static)
+            assert "active" not in indicator.classes
+            area = app.query_one("#prompt-input", TextArea)
+            area.text = "подумай над задачей"
+            try:
+                await pilot.press("ctrl+enter")
+                await pilot.pause(0.25)
+                assert app._busy
+                assert "active" in indicator.classes
+                first = str(indicator.render())
+                assert "Анализирую задачу" in first or "Размышляю" in first
+                await pilot.pause(0.22)
+                second = str(indicator.render())
+                assert first != second
+                app._set_thinking_stage("Размышляю · шаг 1")
+                assert "шаг 1" in str(indicator.render())
+            finally:
+                release.set()
+            await pilot.pause(0.35)
+            assert not app._busy
+            assert "active" not in indicator.classes
 
     asyncio.run(exercise())
 

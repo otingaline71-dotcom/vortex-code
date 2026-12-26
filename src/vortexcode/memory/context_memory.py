@@ -834,16 +834,22 @@ class AIMemoryManager:
         if not force:
             q_low = (query or "").strip().lower()
             correction = _re.match(
-                r"^(так|нет|не\b|а\b|но\b|я\s+же|это\s+не|не\s+то|почему|зачем|"
+                r"^(так|та\b|ок\b|окей\b|хорошо\b|понял\b|ладно\b|нет|не\b|а\b|но\b|я\s+же|это\s+не|не\s+то|почему|зачем|"
                 r"исправ|поправ|продолж|давай|передел|додел|повтори|нужен|нужна|нужно|надо|"
                 r"только|в\s+отдельн|верни|сделай\s+не|не\s+надо|отмен)",
+                q_low,
+            )
+            continuity_ref = _re.search(
+                r"(выше|просил|просид|предыдущ|то\s+что|все\s+что|всё\s+что|"
+                r"как\s+я\s+(?:просил|сказал|писал)|как\s+раньше|до\s+этого|"
+                r"обратно|верни|сделай\s+все|просто\s+сделай|тот\s+же|ту\s+же)",
                 q_low,
             )
             current_title = str(prev_chat.get("title") or "").lower()
             q_words = {w for w in _re.findall(r"[a-zа-яё0-9_]{4,}", q_low)}
             title_words = {w for w in _re.findall(r"[a-zа-яё0-9_]{4,}", current_title)}
             overlap = q_words & title_words
-            if prev_chat.get("turns", 0) > 0 and (correction or overlap):
+            if prev_chat.get("turns", 0) > 0 and (correction or overlap or continuity_ref):
                 return {
                     "action": "stay",
                     "chat": prev_chat,
@@ -887,13 +893,14 @@ class AIMemoryManager:
         follow_up_prefix = (
             "давай", "продолж", "теперь", "еще", "ещё", "исправ", "поправ", "добав", "измен",
             "провер", "запуст", "покаж", "почему", "ошибк", "не работа", "ok", "yes", "continue",
-            "retry", "fix", "why",
+            "retry", "fix", "why", "так", "та ", "ок ", "окей", "хорошо", "верни", "сделай все",
         )
         has_continuation_cue = bool(
             _re.search(
                 r"(допиш|додел|передел|исправ|поправ|продолж|контекст|контексут|промпт|прорм|"
                 r"в\s+файл|этот\s+файл|этом\s+файл|рабоч(?:ем|ий|его)\s+стол|desktop|"
-                r"не\s+напиши\s+а|а\s+допиш|а\s+исправ|ошибк|не\s+работа)",
+                r"не\s+напиши\s+а|а\s+допиш|а\s+исправ|ошибк|не\s+работа|"
+                r"выше|просил|просид|предыдущ|то\s+что|все\s+что|всё\s+что|как\s+раньше|верни)",
                 q_low,
             )
         )

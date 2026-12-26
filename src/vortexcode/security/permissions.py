@@ -34,6 +34,10 @@ _MUTATING_TOOLS = {
     "pdf_merge", "pdf_split", "pdf_extract", "pdf_keep", "pdf_remove",
     "pdf_rotate", "pdf_annotate", "pdf_to_docx", "docx_to_pdf", "office_convert",
     "inherit_apply", "inherit_subclass", "inherit_repair",
+    "mouse_move", "mouse_click", "click", "mouse_double_click",
+    "mouse_right_click", "mouse_drag", "mouse_scroll",
+    "type_text", "write_text", "key_press", "press_key", "hotkey", "key_combo",
+    "set_wallpaper", "wallpaper_set", "wallpaper_restore", "restore_wallpaper",
 }
 
 _INSTALL_RE = re.compile(

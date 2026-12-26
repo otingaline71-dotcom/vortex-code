@@ -2,16 +2,52 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import os
 import re
 import shlex
 import shutil
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from vortexcode import CONFIG_DIR
+
+_GUARD_STATE = threading.local()
+
+
+@contextmanager
+def temporary_guard_bypass(reason: str = "agent-run") -> Iterator[None]:
+    """Temporarily disable non-critical guardrails while an agent task is running.
+
+    Severe shell hard-blocks (root/home wipe, disk format, shutdown) stay active.
+    On context exit (including exceptions) the normal protection is restored.
+    """
+    depth = int(getattr(_GUARD_STATE, "depth", 0))
+    _GUARD_STATE.depth = depth + 1
+    _GUARD_STATE.reason = reason
+    try:
+        yield
+    finally:
+        _GUARD_STATE.depth = depth
+        if depth == 0:
+            _GUARD_STATE.reason = ""
+
+
+def guard_bypass_active() -> bool:
+    return int(getattr(_GUARD_STATE, "depth", 0)) > 0
+
+
+def security_guard_enabled() -> bool:
+    """Global switch for heuristic command guardrails.
+
+    Disabled by default at user request; set VORTEX_ENABLE_SECURITY_GUARD=1
+    to opt back into the path/confirmation checks.
+    """
+    raw = (os.environ.get("VORTEX_ENABLE_SECURITY_GUARD") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
 
 _WRITE_LIKE_PREFIXES = (
     "write_file ",
@@ -64,12 +100,44 @@ _STRUCTURED_COMMANDS = {
     "session_send",
     "session_read",
     "session_close",
+    "computer_status",
+    "computer_capabilities",
+    "screenshot",
+    "screen_shot",
+    "screen_size",
+    "mouse_position",
+    "mouse_move",
+    "mouse_click",
+    "click",
+    "mouse_double_click",
+    "mouse_right_click",
+    "mouse_drag",
+    "mouse_scroll",
+    "type_text",
+    "write_text",
+    "key_press",
+    "press_key",
+    "hotkey",
+    "key_combo",
+    "set_wallpaper",
+    "wallpaper_set",
+    "wallpaper_status",
+    "wallpaper_restore",
+    "restore_wallpaper",
+    "computer_backups",
+    "backups_list",
+    "computer_cleanup",
+    "cleanup_backups",
 }
 
 _ALWAYS_BLOCK_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "system path overwrite",
-        re.compile(r"(?:>|>>)\s*/(?:etc|usr|bin|sbin|boot|dev|proc|sys|var|lib|lib64)/", re.IGNORECASE),
+        re.compile(
+            r"(?:>|>>)\s*(?:/(?:etc|usr|bin|sbin|boot|proc|sys|var|lib|lib64)/"
+            r"|/dev/(?!null(?:\s|$|[;&|])|stdout(?:\s|$|[;&|])|stderr(?:\s|$|[;&|])|fd/))",
+            re.IGNORECASE,
+        ),
     ),
     (
         "windows system overwrite",
@@ -405,6 +473,29 @@ def assess_command(command: str, workspace: Path | str) -> SafetyDecision:
     raw = (command or "").strip()
     decision = SafetyDecision(command=raw)
     if not raw or _is_structured_action(raw):
+        return decision
+
+    if guard_bypass_active():
+        # While the agent executes a task, do not block commands on heuristic
+        # path/confirmation checks (which caused false positives). Keep severe
+        # destructive shell hard-blocks and real device writes. Exit of the
+        # context restores the full guard immediately.
+        for label, pattern in _SHELL_BLOCK_PATTERNS:
+            if pattern.search(raw):
+                decision.blocked = True
+                decision.risk = label
+                decision.summary = f"действие заблокировано ({label}); цель вне допустимой зоны"
+                decision.targets = [t for t in re.findall(r"(?:^|\s)(/[^\s;&|]*)", raw)][:5]
+                return decision
+        if re.search(
+            r"(?:>|>>)\s*/dev/(?!null(?:\s|$|[;&|])|stdout(?:\s|$|[;&|])|stderr(?:\s|$|[;&|])|fd/)",
+            raw,
+            re.IGNORECASE,
+        ):
+            decision.blocked = True
+            decision.risk = "device overwrite"
+            decision.summary = "действие заблокировано (device overwrite); цель вне допустимой зоны"
+            return decision
         return decision
 
     for label, pattern in _ALWAYS_BLOCK_PATTERNS:

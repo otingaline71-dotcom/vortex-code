@@ -10,6 +10,7 @@ from __future__ import annotations
 import shlex
 import os
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable
@@ -66,6 +67,97 @@ class _PromptTextArea(TextArea):
         await super()._on_key(event)
 
 
+_SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+_SPINNER_COLORS = ("#89b4fa", "#b4befe", "#cba6f7", "#f5c2e7", "#89dceb", "#a6e3a1")
+_WAVE_BLOCKS = "▁▂▃▄▅▆▇█"
+
+
+class _ThinkingIndicator(Static):
+    """Animated "thinking" strip shown in the chat while a task is running."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__("", **kwargs)
+        self._timer: Any = None
+        self._frame = 0
+        self._stage = "Размышляю"
+        self._started_at = 0.0
+        self._active = False
+
+    def start(self, stage: str = "Размышляю") -> None:
+        if stage:
+            self._stage = stage
+        if self._active:
+            return
+        self._active = True
+        self._frame = 0
+        self._started_at = time.monotonic()
+        self.add_class("active")
+        if self._timer is None:
+            self._timer = self.set_interval(0.09, self._tick)
+        self._render_frame()
+
+    def stop(self) -> None:
+        self._active = False
+        self.remove_class("active")
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+        self.update(Text(""))
+
+    def set_stage(self, stage: str) -> None:
+        if not stage:
+            return
+        self._stage = stage
+        if self._active:
+            self._render_frame()
+
+    def on_unmount(self) -> None:
+        self.stop()
+
+    def _tick(self) -> None:
+        if not self._active:
+            return
+        self._frame += 1
+        self._render_frame()
+
+    def _render_frame(self) -> None:
+        frame = self._frame
+        palette = _SPINNER_COLORS
+        text = Text()
+        text.append("✦ ", style=f"bold {palette[(frame + 2) % len(palette)]}")
+        text.append(
+            _SPINNER_FRAMES[frame % len(_SPINNER_FRAMES)],
+            style=f"bold {palette[frame % len(palette)]}",
+        )
+        text.append("  ", style="#585b70")
+        text.append(self._stage, style="bold #b4befe")
+        dot_count = (frame // 2) % 4
+        text.append("•" * dot_count, style="#89b4fa")
+        text.append(" " * (3 - dot_count))
+        text.append("   ")
+
+        width = 14
+        peak = frame % width
+        for index in range(width):
+            distance = abs(index - peak)
+            distance = min(distance, width - distance)
+            level = max(0, 7 - distance)
+            if level >= 6:
+                color = "#f5c2e7"
+            elif level >= 4:
+                color = "#89b4fa"
+            elif level >= 2:
+                color = "#74c7ec"
+            else:
+                color = "#45475a"
+            text.append(_WAVE_BLOCKS[level], style=color)
+
+        elapsed = max(0.0, time.monotonic() - self._started_at)
+        text.append(f"  {elapsed:4.1f}s", style="#6c7086")
+        text.append("   Esc — стоп", style="#585b70")
+        self.update(text)
+
+
 _COMMAND_MENU: tuple[tuple[str, str, str, bool], ...] = (
     ("/new", "/new [название]", "Создать новый чат", True),
     ("/update", "/update [check]", "Проверить обновления на GitHub и обновить", False),
@@ -105,11 +197,20 @@ class _TextualAgentHook(AbstractAgentHook):
         self.app._post_from_worker(
             self.app._set_agent_status, f"Выполняется · шаг {self.step}"
         )
+        self.app._post_from_worker(
+            self.app._set_thinking_stage, f"Размышляю · шаг {self.step}"
+        )
 
     def on_actions_generated(self, *, step: Any) -> None:
         action = redact_secrets(str(getattr(step, "action", "") or "")).strip()
-        if not action or action.startswith("submit "):
+        if action.startswith("submit "):
+            self.app._post_from_worker(self.app._set_thinking_stage, "Формирую ответ")
             return
+        if not action:
+            return
+        self.app._post_from_worker(
+            self.app._set_thinking_stage, f"Выполняю действие · шаг {self.step}"
+        )
         summary = action.splitlines()[0][:220]
         self.app._post_from_worker(
             self.app._append_event,
@@ -124,6 +225,9 @@ class _TextualAgentHook(AbstractAgentHook):
         ).strip()
         if not observation or str(getattr(step, "action", "")).startswith("submit "):
             return
+        self.app._post_from_worker(
+            self.app._set_thinking_stage, f"Анализирую результат · шаг {self.step}"
+        )
         if len(observation) > 720:
             observation = observation[:680] + "\n… вывод сокращён"
         failed = getattr(step, "exit_status", None) not in (
@@ -181,7 +285,7 @@ class VortexTextualApp(App[str | None]):
     }
 
     #sidebar {
-        width: 25;
+        width: 31;
         min-width: 20;
         padding: 1;
         background: #181825;
@@ -189,7 +293,7 @@ class VortexTextualApp(App[str | None]):
     }
 
     #brand {
-        height: 2;
+        height: 1;
         color: #b4befe;
         text-style: bold;
         content-align: left middle;
@@ -197,7 +301,7 @@ class VortexTextualApp(App[str | None]):
 
     #brand-caption {
         height: 1;
-        margin-bottom: 2;
+        margin-bottom: 1;
         color: #6c7086;
     }
 
@@ -223,15 +327,12 @@ class VortexTextualApp(App[str | None]):
         text-style: bold;
     }
 
-    #sidebar-spacer {
-        height: 1fr;
-    }
-
     #sidebar-status {
-        height: 5;
-        padding-top: 1;
+        height: 1fr;
+        padding-top: 0;
         border-top: solid #313244;
         color: #a6adc8;
+        overflow: hidden;
     }
 
     #pages {
@@ -352,6 +453,22 @@ class VortexTextualApp(App[str | None]):
         padding: 1;
         border: round #313244;
         background: #181825;
+    }
+
+    #thinking-panel {
+        display: none;
+        height: 3;
+        margin-top: 1;
+        padding: 0 1;
+        border: round #45475a;
+        background: #181825;
+        color: #b4befe;
+    }
+
+    #thinking-panel.active {
+        display: block;
+        border: round #89b4fa;
+        background: #1e1e2e;
     }
 
     #composer {
@@ -516,6 +633,7 @@ class VortexTextualApp(App[str | None]):
         self._selected_model_id: str | None = None
         self._busy = False
         self._operation: str | None = None
+        self._pending_prompt_tokens = 0
         self._cancel_requested = threading.Event()
         self._command_items: list[tuple[str, str, str, bool]] = []
         self._command_selected = 0
@@ -540,7 +658,6 @@ class VortexTextualApp(App[str | None]):
                 yield Button("◉  Чат", id="nav-chat", classes="nav")
                 yield Button("◈  Модели", id="nav-models", classes="nav")
                 yield Button("⚙  Диагностика", id="nav-diagnostics", classes="nav")
-                yield Static("", id="sidebar-spacer")
                 yield Static("", id="sidebar-status")
 
             with ContentSwitcher(id="pages", initial="page-overview"):
@@ -595,6 +712,7 @@ class VortexTextualApp(App[str | None]):
                         highlight=True,
                         markup=False,
                     )
+                    yield _ThinkingIndicator(id="thinking-panel")
                     with Horizontal(id="composer"):
                         yield _PromptTextArea(
                             placeholder="Опиши задачу для «Аарон АИ»…",
@@ -705,6 +823,26 @@ class VortexTextualApp(App[str | None]):
         )
         self._load_recent_history()
         self._schedule_update_check()
+        self._schedule_mcp_warmup()
+
+    def _schedule_mcp_warmup(self) -> None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        thread = threading.Thread(
+            target=self._mcp_warmup_worker,
+            name="vortex-mcp-sidebar-warmup",
+            daemon=True,
+        )
+        thread.start()
+
+    def _mcp_warmup_worker(self) -> None:
+        try:
+            from vortexcode.mcp import get_mcp_manager
+
+            get_mcp_manager().activate_configured()
+            self._post_from_worker(self._refresh_sidebar_info)
+        except Exception:
+            pass
 
     def _schedule_update_check(self) -> None:
         if os.environ.get("PYTEST_CURRENT_TEST"):
@@ -937,6 +1075,184 @@ class VortexTextualApp(App[str | None]):
         except Exception:
             return "Бесплатный пул моделей · авто"
 
+    @staticmethod
+    def _estimate_text_tokens(text: str) -> int:
+        if not text:
+            return 0
+        non_ascii = sum(1 for char in text if ord(char) > 127)
+        ascii_count = len(text) - non_ascii
+        return int(ascii_count / 3.5 + non_ascii / 1.6) + 1
+
+    def _context_window_limit(self) -> int:
+        center = self._center()
+        if center is not None:
+            try:
+                active = center.registry.get_active()
+                if active is not None:
+                    limit = int(getattr(active, "context_window", 0) or 0)
+                    if not limit:
+                        cfg = getattr(active, "config", None)
+                        if isinstance(cfg, dict):
+                            limit = int(cfg.get("context_window") or 0)
+                    if limit > 0:
+                        return limit
+            except Exception:
+                pass
+        try:
+            from vortexcode.bridge.free_llm_router import get_free_router
+
+            router = get_free_router()
+            rows = router.list_nodes_status()
+            selected = next((row for row in rows if row.get("selected")), None)
+            if selected and int(selected.get("context_window") or 0) > 0:
+                return int(selected["context_window"])
+            preferred = str(router.get_preferred_model() or "auto")
+            if preferred != "auto":
+                match = next(
+                    (
+                        row
+                        for row in rows
+                        if row.get("id") == preferred or row.get("model") == preferred
+                    ),
+                    None,
+                )
+                if match and int(match.get("context_window") or 0) > 0:
+                    return int(match["context_window"])
+            active_windows = [
+                int(row.get("context_window") or 0)
+                for row in rows
+                if row.get("status") == "active" and int(row.get("context_window") or 0) > 0
+            ]
+            if active_windows:
+                return max(active_windows)
+        except Exception:
+            pass
+        return 131072
+
+    def _estimate_context_tokens(self, env: Any, stats: dict[str, Any]) -> int:
+        tokens = 1200  # base system/tool prompt approximation
+        memory = getattr(env, "memory", None) if env is not None else None
+        workspace = getattr(env, "workspace_dir", self.workspace_dir) if env is not None else self.workspace_dir
+        try:
+            turns = getattr(memory, "conversation_turns", None) if memory is not None else None
+            if not turns:
+                turns = stats.get("recent_turns") or []
+            for turn in list(turns or [])[-16:]:
+                if isinstance(turn, dict):
+                    tokens += self._estimate_text_tokens(str(turn.get("user") or ""))
+                    tokens += self._estimate_text_tokens(str(turn.get("ai") or turn.get("assistant_summary") or ""))
+            facts = getattr(memory, "facts", None) if memory is not None else None
+            for fact in list(facts or [])[-10:]:
+                tokens += self._estimate_text_tokens(str(fact)[:500])
+            pinned = list((stats.get("pinned_files") or getattr(memory, "pinned_files", []) or [])[-2:])
+            for rel in pinned:
+                path = Path(str(rel)).expanduser()
+                if not path.is_absolute():
+                    path = Path(workspace) / path
+                if not path.is_file() or path.stat().st_size > 2_000_000:
+                    continue
+                if path.suffix.lower() in {
+                    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".pdf",
+                    ".zip", ".tar", ".gz", ".exe", ".dll", ".so", ".bin",
+                }:
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")[:900]
+                    tokens += self._estimate_text_tokens(text)
+                except Exception:
+                    pass
+            attachments = getattr(env, "attachments", None) if env is not None else None
+            for record in list(getattr(attachments, "records", []) or []):
+                kind = str(getattr(record, "kind", "") or "")
+                if kind == "image":
+                    tokens += 800
+                else:
+                    tokens += self._estimate_text_tokens(str(getattr(record, "preview", "") or "")[:1200])
+        except Exception:
+            pass
+        tokens += int(getattr(self, "_pending_prompt_tokens", 0) or 0)
+        return max(0, tokens)
+
+    def _refresh_sidebar_info(self) -> None:
+        try:
+            widget = self.query_one("#sidebar-status", Static)
+        except Exception:
+            return
+        env = getattr(self.runtime, "env", None)
+        stats: dict[str, Any] = {}
+        try:
+            if env is not None and hasattr(env, "memory"):
+                stats = env.memory.get_summary_stats() or {}
+        except Exception:
+            stats = {}
+
+        title = str(stats.get("chat_title") or stats.get("title") or "Основной чат").strip() or "Основной чат"
+        if len(title) > 27:
+            title = title[:26].rstrip() + "…"
+
+        tokens = self._estimate_context_tokens(env, stats)
+        limit = max(1, self._context_window_limit())
+        raw_percent = tokens * 100 / limit
+        percent = max(0, min(100, int(round(raw_percent))))
+        if tokens > 0 and raw_percent < 1:
+            percent_label = "<1%"
+        else:
+            percent_label = f"{percent}%"
+        if percent >= 85:
+            accent = "#f38ba8"
+        elif percent >= 65:
+            accent = "#f9e2af"
+        else:
+            accent = "#a6e3a1"
+        filled = max(0, min(10, int(round(percent / 10))))
+        bar = "█" * filled + "░" * (10 - filled)
+
+        text = Text()
+        text.append(title + "\n", style="bold #cdd6f4")
+        text.append("\n")
+        text.append("Context\n", style="bold #b4befe")
+        text.append(f"{tokens:,} tokens\n", style="#cdd6f4")
+        text.append(f"{percent_label} used  ", style="#a6adc8")
+        text.append(bar + "\n", style=accent)
+        text.append("\n")
+        text.append("MCP\n", style="bold #b4befe")
+
+        servers: list[dict[str, Any]] = []
+        try:
+            from vortexcode.mcp import get_mcp_manager
+
+            mcp_status = get_mcp_manager().status()
+            servers = list(mcp_status.get("servers") or [])
+        except Exception:
+            servers = []
+        if servers:
+            for srv in servers[:2]:
+                name = str(srv.get("name") or "mcp")
+                if len(name) > 15:
+                    name = name[:14] + "…"
+                connected = bool(srv.get("connected"))
+                enabled = bool(srv.get("enabled", True))
+                if connected:
+                    dot, dot_color, label, label_color = "●", "#a6e3a1", "Connected", "#a6adc8"
+                elif not enabled:
+                    dot, dot_color, label, label_color = "○", "#6c7086", "Disabled", "#6c7086"
+                elif srv.get("error"):
+                    dot, dot_color, label, label_color = "●", "#f38ba8", "Error", "#f38ba8"
+                else:
+                    dot, dot_color, label, label_color = "○", "#f9e2af", "Offline", "#6c7086"
+                text.append(f"{dot} ", style=f"bold {dot_color}")
+                text.append(name.ljust(15)[:15], style="#cdd6f4")
+                text.append(f"  {label}\n", style=label_color)
+        else:
+            text.append("○ не настроено\n", style="#6c7086")
+        text.append("\n")
+        text.append(f"{self.harness_mode.upper()} · {self.port}\n", style="#a6adc8")
+        text.append(
+            "ПЕСОЧНИЦА ОК" if getattr(env, "last_sandbox_passed", True) else "ОШИБКА ПЕСОЧНИЦЫ",
+            style="#a6adc8",
+        )
+        widget.update(text)
+
     def _refresh_overview(self) -> None:
         self._refresh_sessions()
         env = getattr(self.runtime, "env", None)
@@ -974,13 +1290,7 @@ class VortexTextualApp(App[str | None]):
         self.query_one("#activity-value", Static).update(
             Text(activity, style="#a6adc8")
         )
-        self.query_one("#sidebar-status", Static).update(
-            Text(
-                f"{self.harness_mode.upper()} · {self.port}\n"
-                f"{'ПЕСОЧНИЦА ОК' if getattr(env, 'last_sandbox_passed', True) else 'ОШИБКА ПЕСОЧНИЦЫ'}",
-                style="#a6adc8",
-            )
-        )
+        self._refresh_sidebar_info()
 
     def _refresh_sessions(self) -> None:
         table = self.query_one("#session-table", DataTable)
@@ -1175,6 +1485,7 @@ class VortexTextualApp(App[str | None]):
             self.notify("Дождись завершения текущей операции.", severity="warning")
             return
         self._set_busy(True)
+        self._set_thinking_stage("Проверяю API-ключ")
         self.query_one("#cloud-key-result", Static).update(
             Text(f"Проверяю ключ {provider} и получаю модели…", style="#89b4fa")
         )
@@ -1190,6 +1501,7 @@ class VortexTextualApp(App[str | None]):
             self.notify("Выбери провайдера.", severity="warning")
             return
         self._set_busy(True)
+        self._set_thinking_stage("Удаляю API-ключ")
         self.query_one("#cloud-key-result", Static).update(
             Text(f"Удаляю ключ {provider}…", style="#f9e2af")
         )
@@ -1338,6 +1650,7 @@ class VortexTextualApp(App[str | None]):
             self.notify("Дождись завершения текущей операции.", severity="warning")
             return
         self._set_busy(True)
+        self._set_thinking_stage("Активирую призовой ключ")
         self.query_one("#prize-key-result", Static).update(
             Text("Проверяю призовой ключ и активирую «Аарон АИ» с MCP…", style="#89b4fa")
         )
@@ -1467,6 +1780,7 @@ class VortexTextualApp(App[str | None]):
             return
         self._operation = "update"
         self._set_busy(True)
+        self._set_thinking_stage("Проверяю обновления" if check_only else "Обновляю VortexCode")
         self._write_panel(
             "ПРОВЕРКА ОБНОВЛЕНИЙ" if check_only else "ОБНОВЛЕНИЕ",
             Text("Проверяю репозиторий на GitHub…", style="#89b4fa"),
@@ -1892,6 +2206,7 @@ class VortexTextualApp(App[str | None]):
                 for srv in status.get("servers") or []:
                     lines.append(f"• {srv['name']} ({srv['transport']} → {srv.get('target') or '—'}): {'подключён' if srv.get('connected') else (srv.get('error') or 'не подключён')}")
                 self._write_panel("MCP", Text("\n".join(lines), style="#cdd6f4"), "#89b4fa")
+                self._refresh_sidebar_info()
             except Exception as exc:
                 self._append_error(f"MCP: {redact_secrets(str(exc))}")
         elif command == "/run":
@@ -1921,6 +2236,7 @@ class VortexTextualApp(App[str | None]):
             return
         self._operation = "agent"
         self._cancel_requested.clear()
+        self._pending_prompt_tokens = self._estimate_text_tokens(str(prompt or ""))
         self._set_busy(True)
         self._run_agent_task(prompt)
 
@@ -1952,12 +2268,46 @@ class VortexTextualApp(App[str | None]):
         self.query_one("#chat-title", Static).update(
             Text(f"СЕССИЯ  /  {self.harness_mode.upper()}  /  {message}", style="#b4befe")
         )
+        if self._busy:
+            stage = message
+            if message == "ВЫПОЛНЯЕТСЯ":
+                stage = "Анализирую задачу"
+            elif "шаг" in message.lower():
+                stage = message.replace("Выполняется", "Размышляю")
+            elif message.startswith("ОСТАНОВКА"):
+                stage = "Останавливаюсь после текущего шага"
+            self._set_thinking_stage(stage)
+
+    def _set_thinking_stage(self, stage: str) -> None:
+        if not self._busy or not stage:
+            return
+        try:
+            self.query_one("#thinking-panel", _ThinkingIndicator).set_stage(stage)
+        except Exception:
+            pass
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.query_one("#prompt-input", TextArea).disabled = busy
         self.query_one("#send-button", Button).disabled = busy
-        if not busy:
+        try:
+            thinking = self.query_one("#thinking-panel", _ThinkingIndicator)
+        except Exception:
+            thinking = None
+        if busy:
+            if thinking is not None:
+                if self._operation == "agent":
+                    stage = "Анализирую задачу"
+                elif self._operation == "update":
+                    stage = "Проверяю обновления"
+                else:
+                    stage = "Выполняю операцию"
+                thinking.start(stage)
+            self._refresh_sidebar_info()
+        else:
+            if thinking is not None:
+                thinking.stop()
+            self._pending_prompt_tokens = 0
             self._operation = None
             self._set_agent_status("ГОТОВО")
             self._refresh_overview()
@@ -2004,13 +2354,8 @@ class VortexTextualApp(App[str | None]):
 
         runtime = self.runtime
         env = runtime.env
-        try:
-            env.memory.auto_select_chat(
-                query=prompt,
-                attached_names=[item.name for item in env.attachments.records],
-            )
-        except Exception:
-            pass
+        # Textual TUI keeps the explicitly selected chat. Automatic chat
+        # switching mid-conversation silently dropped the context.
 
         center = get_center()
         try:
@@ -2132,6 +2477,7 @@ class VortexTextualApp(App[str | None]):
         try:
             self._post_from_worker(self._set_agent_status, "ВЫПОЛНЯЕТСЯ")
             response = self._execute_prompt(prompt)
+            self._post_from_worker(self._set_thinking_stage, "Формирую ответ")
             self._post_from_worker(self._append_assistant, response)
         except KeyboardInterrupt:
             self._post_from_worker(
