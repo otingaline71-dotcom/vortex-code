@@ -292,6 +292,27 @@ class ComputerUseTests(unittest.TestCase):
         self.assertIsNone(vault.get(record2.id))
         vault.close()
 
+    def test_set_clipboard_text_uses_wl_copy(self) -> None:
+        import vortexcode.desktop as desktop_mod
+
+        calls: list[tuple[list[str], str | None]] = []
+
+        class _Proc:
+            returncode = 0
+
+        def fake_run(cmd, **kwargs):
+            calls.append((list(cmd), kwargs.get("input")))
+            return _Proc()
+
+        with mock.patch.object(
+            desktop_mod.shutil, "which", side_effect=lambda name: "/usr/bin/wl-copy" if name == "wl-copy" else None
+        ), mock.patch.object(desktop_mod.subprocess, "run", side_effect=fake_run), mock.patch.dict(
+            os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False
+        ):
+            ok = desktop_mod.set_clipboard_text("https://example.com/demo")
+        self.assertTrue(ok)
+        self.assertIn((["wl-copy"], "https://example.com/demo"), calls)
+
     def test_vortex_env_dispatch_integration(self) -> None:
         gate = FakeGate(True)
         backend = FakeInputBackend()

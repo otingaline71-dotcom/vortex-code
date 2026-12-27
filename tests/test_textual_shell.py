@@ -548,6 +548,58 @@ def test_sidebar_shows_session_context_usage_and_mcp_status(tmp_path: Path, monk
     asyncio.run(exercise())
 
 
+def test_links_bar_open_copy_one_click_and_clear(tmp_path: Path, monkeypatch) -> None:
+    import vortexcode.desktop as desktop_mod
+
+    opened: list[str] = []
+    copied: list[str] = []
+    monkeypatch.setattr(
+        desktop_mod, "open_in_browser", lambda url: opened.append(url) or True
+    )
+    monkeypatch.setattr(
+        desktop_mod, "set_clipboard_text", lambda text: copied.append(text) or True
+    )
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+    notices: list[str] = []
+    app.notify = lambda message, **_kwargs: notices.append(str(message))
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.press("ctrl+2")
+            app._append_assistant(
+                "Сайт готов: https://example.com/demo?x=1 и https://example.org/docs."
+            )
+            await pilot.pause(0.1)
+            bar = app.query_one("#links-bar", Static)
+            assert bar.display
+            rendered = str(bar.render())
+            assert "https://example.com/demo?x=1" in rendered
+            assert "https://example.org/docs" in rendered
+            assert "копировать" in rendered
+            assert app._chat_links == [
+                "https://example.com/demo?x=1",
+                "https://example.org/docs",
+            ]
+
+            await bar.action_link("https://example.com/demo?x=1")
+            await bar.action_copy_link("https://example.com/demo?x=1")
+            assert opened == ["https://example.com/demo?x=1"]
+            assert copied == ["https://example.com/demo?x=1"]
+            assert any("Открываю ссылку" in note for note in notices)
+            assert any("Ссылка скопирована" in note for note in notices)
+
+            app._clear_links()
+            await pilot.pause(0.05)
+            assert not bar.display
+            assert app._chat_links == []
+
+    asyncio.run(exercise())
+
+
 def test_thinking_indicator_animates_and_hides_when_done(tmp_path: Path) -> None:
     release = threading.Event()
 
@@ -713,3 +765,456 @@ def test_shell_service_keeps_legacy_prompt_for_non_tty(
     ShellService(LaunchOptions(workspace_dir=tmp_path)).run(runtime=SimpleNamespace())
 
     assert calls == ["legacy"]
+
+
+def test_textual_3d_games_tab_runs_editor_and_deletes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from vortexcode.three_d.manager import ThreeDGameManager
+
+    games_root = tmp_path / "games3d"
+    monkeypatch.setenv("VORTEX_3D_GAMES_DIR", str(games_root))
+    opened: list[tuple[str, str]] = []
+    import vortexcode.desktop as desktop
+
+    monkeypatch.setattr(ThreeDGameManager, "_server_ready", lambda self, port: False)
+    monkeypatch.setattr(
+        desktop,
+        "open_with_default",
+        lambda path: opened.append(("file", str(path))) or True,
+    )
+    monkeypatch.setattr(
+        "webbrowser.open",
+        lambda url, new=0, autoraise=True: opened.append(("url", str(url))) or True,
+    )
+    manager = ThreeDGameManager(games_root)
+    manager.create_game(
+        "Тестовая 3D",
+        scene={
+            "title": "Custom",
+            "goal": "showcase",
+            "objects": [
+                {
+                    "id": "custom_obj",
+                    "kind": "box",
+                    "position": [0, 1, 0],
+                    "scale": [2, 2, 2],
+                    "color": "#89b4fa",
+                    "solid": False,
+                }
+            ],
+        },
+    )
+
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            pages = app.query_one("#pages", ContentSwitcher)
+            await pilot.press("ctrl+5")
+            assert pages.current == "page-3d"
+            await pilot.click("#tab-3d-games")
+            await pilot.pause(0.05)
+
+            table = app.query_one("#games3d-table", DataTable)
+            assert table.row_count == 1
+            assert app._selected_game3d_slug == "testovaya-3d"
+
+            await pilot.click("#run-3d-game")
+            await pilot.pause(0.05)
+            assert opened and opened[-1][0] == "file"
+            assert "testovaya-3d" in opened[-1][1]
+
+            await pilot.click("#open-3d-editor")
+            await pilot.pause(0.05)
+            assert opened[-1] == ("url", "http://127.0.0.1:8765/3d")
+
+            await pilot.click("#delete-3d-game")
+            await pilot.pause(0.1)
+            assert table.row_count == 0
+            assert not (games_root / "testovaya-3d").exists()
+
+    asyncio.run(exercise())
+
+
+async def _wait_until_idle(app: VortexTextualApp, pilot, attempts: int = 80) -> None:
+    for _ in range(attempts):
+        if not app._busy:
+            return
+        await pilot.pause(0.05)
+    assert not app._busy
+
+
+def _ai_scene_payload(object_id: str, goal: str = "showcase") -> dict:
+    objects = [
+        {
+            "id": object_id,
+            "kind": "sphere",
+            "position": [0, 1.5, 0],
+            "scale": [1, 1, 1],
+            "color": "#cba6f7",
+            "spin": 40,
+            "solid": False,
+        }
+    ]
+    if goal == "shooter":
+        objects.append(
+            {
+                "id": "ai_enemy_test",
+                "kind": "box",
+                "position": [0, 0.9, -3],
+                "scale": [0.8, 1.8, 0.6],
+                "color": "#f38ba8",
+                "enemy": True,
+                "solid": False,
+            }
+        )
+    return {
+        "title": "Уникальная ИИ-сцена",
+        "sky_color": "#123456",
+        "ground_color": "#654321",
+        "camera_mode": "first" if goal == "shooter" else "third",
+        "goal": goal,
+        "goal_text": "Цель от ИИ",
+        "objects": objects,
+    }
+
+
+def test_textual_3d_chat_ai_builds_custom_scene_and_opens_browser(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from vortexcode.three_d import Scene
+    from vortexcode.three_d import builder as builder_mod
+    from vortexcode.three_d.manager import ThreeDGameManager
+
+    games_root = tmp_path / "games3d"
+    monkeypatch.setenv("VORTEX_3D_GAMES_DIR", str(games_root))
+    opened: list[tuple[str, str]] = []
+    import vortexcode.desktop as desktop
+
+    monkeypatch.setattr(ThreeDGameManager, "_server_ready", lambda self, port: False)
+    monkeypatch.setattr(
+        desktop,
+        "open_with_default",
+        lambda path: opened.append(("file", str(path))) or True,
+    )
+    calls: list[str] = []
+
+    def fake_generate(prompt: str, **_kwargs):
+        calls.append(prompt)
+        return Scene.model_validate(_ai_scene_payload("unique_ai_object")), "ai"
+
+    monkeypatch.setattr(builder_mod, "generate_scene_with_ai_detailed", fake_generate)
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            pages = app.query_one("#pages", ContentSwitcher)
+            await pilot.press("ctrl+5")
+            assert pages.current == "page-3d"
+            switcher = app.query_one("#mode-switcher-3d", ContentSwitcher)
+            assert switcher.current == "pane-3d-chat"
+
+            composer = app.query_one("#game3d-chat-input", TextArea)
+            composer.text = "Придумай космическую сцену с фиолетовым шаром"
+            await pilot.click("#game3d-chat-send")
+            await _wait_until_idle(app, pilot)
+
+            assert calls and "фиолетовым" in calls[0]
+            records = ThreeDGameManager(games_root).list_games()
+            assert len(records) == 1
+            slug = records[0]["slug"]
+            game_dir = games_root / slug
+            assert (game_dir / "index.html").is_file()
+            data = __import__("json").loads(
+                (game_dir / "game.json").read_text(encoding="utf-8")
+            )
+            assert data["scene"]["objects"][0]["id"] == "unique_ai_object"
+            assert "template" not in data
+            assert opened and opened[-1][0] == "file"
+            assert slug in opened[-1][1]
+            assert app._last_3d_game_slug == slug
+            status = str(app.query_one("#game3d-chat-status", Static).render())
+            assert slug in status
+
+            count = len(opened)
+            await pilot.click("#game3d-open-last")
+            await pilot.pause(0.05)
+            assert len(opened) == count + 1
+
+    asyncio.run(exercise())
+
+
+def test_textual_3d_chat_builds_cs_scene_and_opens_browser(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from vortexcode.three_d import Scene
+    from vortexcode.three_d import builder as builder_mod
+    from vortexcode.three_d.manager import ThreeDGameManager
+
+    games_root = tmp_path / "games3d"
+    monkeypatch.setenv("VORTEX_3D_GAMES_DIR", str(games_root))
+    opened: list[tuple[str, str]] = []
+    import vortexcode.desktop as desktop
+
+    monkeypatch.setattr(ThreeDGameManager, "_server_ready", lambda self, port: False)
+    monkeypatch.setattr(
+        desktop,
+        "open_with_default",
+        lambda path: opened.append(("file", str(path))) or True,
+    )
+
+    def fake_generate(prompt: str, **_kwargs):
+        assert "cs 1.6" in prompt.lower()
+        return Scene.model_validate(_ai_scene_payload("ai_cs_unique", goal="shooter")), "ai"
+
+    monkeypatch.setattr(builder_mod, "generate_scene_with_ai_detailed", fake_generate)
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.press("ctrl+5")
+            composer = app.query_one("#game3d-chat-input", TextArea)
+            composer.text = "напиши мне игру на подобие cs 1.6"
+            await pilot.press("enter")
+            await _wait_until_idle(app, pilot)
+
+            assert app._last_3d_game_slug == "counter-strike-1-6"
+            game_dir = games_root / "counter-strike-1-6"
+            data = __import__("json").loads(
+                (game_dir / "game.json").read_text(encoding="utf-8")
+            )
+            assert data["scene"]["goal"] == "shooter"
+            assert any(obj.get("enemy") for obj in data["scene"]["objects"])
+            assert data["scene"]["objects"][0]["id"] == "ai_cs_unique"
+            assert opened and opened[-1][0] == "file"
+            assert "counter-strike-1-6" in opened[-1][1]
+
+    asyncio.run(exercise())
+
+
+def test_textual_3d_chat_shows_fallback_generation(tmp_path: Path, monkeypatch) -> None:
+    from vortexcode.three_d import fallback_scene_from_prompt
+    from vortexcode.three_d import builder as builder_mod
+    from vortexcode.three_d.manager import ThreeDGameManager
+
+    games_root = tmp_path / "games3d"
+    monkeypatch.setenv("VORTEX_3D_GAMES_DIR", str(games_root))
+    import vortexcode.desktop as desktop
+
+    monkeypatch.setattr(ThreeDGameManager, "_server_ready", lambda self, port: False)
+    monkeypatch.setattr(desktop, "open_with_default", lambda path: True)
+    monkeypatch.setattr(
+        builder_mod,
+        "generate_scene_with_ai_detailed",
+        lambda prompt, **_kwargs: (fallback_scene_from_prompt(prompt), "fallback"),
+    )
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.press("ctrl+5")
+            composer = app.query_one("#game3d-chat-input", TextArea)
+            composer.text = "Сделай 3D-паркур"
+            await pilot.click("#game3d-chat-send")
+            await _wait_until_idle(app, pilot)
+            records = ThreeDGameManager(games_root).list_games()
+            assert len(records) == 1
+            assert records[0]["goal"] == "reach"
+            saved = __import__("json").loads(
+                (games_root / records[0]["slug"] / "game.json").read_text(encoding="utf-8")
+            )
+            assert "template" not in saved
+            assert app._last_3d_game_slug == records[0]["slug"]
+
+    asyncio.run(exercise())
+
+
+def test_textual_3d_chat_local_commands_list_run_delete(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from vortexcode.three_d import builder as builder_mod
+    from vortexcode.three_d.manager import ThreeDGameManager
+
+    games_root = tmp_path / "games3d"
+    monkeypatch.setenv("VORTEX_3D_GAMES_DIR", str(games_root))
+    opened: list[tuple[str, str]] = []
+    import vortexcode.desktop as desktop
+
+    monkeypatch.setattr(ThreeDGameManager, "_server_ready", lambda self, port: False)
+    monkeypatch.setattr(
+        desktop,
+        "open_with_default",
+        lambda path: opened.append(("file", str(path))) or True,
+    )
+    monkeypatch.setattr(
+        builder_mod,
+        "generate_scene_with_ai_detailed",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("AI should not be called")),
+    )
+    manager = ThreeDGameManager(games_root)
+    manager.create_game(
+        "Локальная игра",
+        scene={
+            "title": "Local",
+            "goal": "showcase",
+            "objects": [
+                {
+                    "id": "local_obj",
+                    "kind": "box",
+                    "position": [0, 1, 0],
+                    "scale": [1, 2, 1],
+                    "color": "#a6e3a1",
+                    "solid": False,
+                }
+            ],
+        },
+    )
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.press("ctrl+5")
+            composer = app.query_one("#game3d-chat-input", TextArea)
+
+            composer.text = "список игр"
+            await pilot.click("#game3d-chat-send")
+            assert not app._busy
+
+            composer.text = "запусти lokalnaya-igra"
+            await pilot.click("#game3d-chat-send")
+            await pilot.pause(0.05)
+            assert not app._busy
+
+            composer.text = "запусти Локальная игра"
+            await pilot.click("#game3d-chat-send")
+            await pilot.pause(0.05)
+            assert opened and opened[-1][0] == "file"
+            assert "lokalnaya-igra" in opened[-1][1]
+
+            composer.text = "удали Локальная игра"
+            await pilot.click("#game3d-chat-send")
+            await pilot.pause(0.1)
+            assert ThreeDGameManager(games_root).list_games() == []
+
+    asyncio.run(exercise())
+
+
+def test_textual_main_chat_auto_creates_and_opens_3d_game(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from vortexcode.three_d.manager import ThreeDGameManager
+
+    games_root = tmp_path / "games3d"
+    monkeypatch.setenv("VORTEX_3D_GAMES_DIR", str(games_root))
+    opened: list[tuple[str, str]] = []
+    import vortexcode.desktop as desktop
+
+    monkeypatch.setattr(ThreeDGameManager, "_server_ready", lambda self, port: False)
+    monkeypatch.setattr(
+        desktop,
+        "open_with_default",
+        lambda path: opened.append(("file", str(path))) or True,
+    )
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+        task_runner=lambda _prompt, _mode: "Готово.",
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            app._submit_prompt("Создай 3D-игру «Тест-Чат»")
+            await _wait_until_idle(app, pilot)
+            assert (games_root / "test-chat" / "index.html").is_file()
+            saved = __import__("json").loads(
+                (games_root / "test-chat" / "game.json").read_text(encoding="utf-8")
+            )
+            assert "template" not in saved
+            assert opened and opened[-1][0] == "file"
+            assert "test-chat" in opened[-1][1]
+
+    asyncio.run(exercise())
+
+
+def test_textual_3d_chat_generates_full_html_racing_game(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from vortexcode.three_d import builder as builder_mod
+    from vortexcode.three_d.manager import ThreeDGameManager
+
+    games_root = tmp_path / "games3d"
+    monkeypatch.setenv("VORTEX_3D_GAMES_DIR", str(games_root))
+    opened: list[tuple[str, str]] = []
+    import vortexcode.desktop as desktop
+
+    monkeypatch.setattr(ThreeDGameManager, "_server_ready", lambda self, port: False)
+    monkeypatch.setattr(
+        desktop,
+        "open_with_default",
+        lambda path: opened.append(("file", str(path))) or True,
+    )
+    html_game = (
+        "<!DOCTYPE html><html lang='ru'><head><title>Турбо Гонки</title></head>"
+        "<body><canvas id='track'></canvas><script>window.RACE = true;</script></body></html>"
+    )
+    calls: list[str] = []
+
+    def fake_html(prompt: str, **_kwargs):
+        calls.append(prompt)
+        return html_game, "ai"
+
+    monkeypatch.setattr(builder_mod, "generate_html_game_with_ai_detailed", fake_html)
+    monkeypatch.setattr(
+        builder_mod,
+        "generate_scene_with_ai_detailed",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("scene path should not be used")),
+    )
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_ModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.press("ctrl+5")
+            composer = app.query_one("#game3d-chat-input", TextArea)
+            composer.text = "Сделай гоночную игру про машины: трасса, соперники, круги и таймер"
+            await pilot.click("#game3d-chat-send")
+            await _wait_until_idle(app, pilot)
+
+            assert calls and "гоночную" in calls[0]
+            records = ThreeDGameManager(games_root).list_games()
+            assert len(records) == 1
+            assert records[0]["format"] == "html"
+            assert records[0]["slug"] == "turbo-gonki"
+            saved_dir = games_root / "turbo-gonki"
+            assert (saved_dir / "index.html").read_text(encoding="utf-8") == html_game
+            assert opened and opened[-1][0] == "file"
+            assert "turbo-gonki" in opened[-1][1]
+            status = str(app.query_one("#game3d-chat-status", Static).render())
+            assert "turbo-gonki" in status
+
+    asyncio.run(exercise())

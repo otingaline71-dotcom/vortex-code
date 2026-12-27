@@ -23,6 +23,13 @@ def cmd_verify(workspace_dir: Path, test_cmd: str | None = None) -> int:
         env.close()
 
 
+def cmd_docker_gate(argv: list[str]) -> int:
+    """CLI: vortex docker-test [--engine docker|podman] [--keep-image] [test_cmd...]."""
+    from vortexcode.release.docker_gate import main as gate_main
+
+    return int(gate_main(argv))
+
+
 def cmd_setup(workspace_dir: Path, dry_run: bool = False, force: bool = False) -> int:
     from vortexcode.plugins.project_setup import ProjectAutoConfigurator
 

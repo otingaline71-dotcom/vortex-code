@@ -88,6 +88,27 @@ SECURITY_RULES = """
 """.strip()
 
 
+THREE_D_RULES = """
+3D-ИГРЫ И ВИЗУАЛИЗАЦИЯ (WebGL, БЕЗ ШАБЛОНОВ):
+1. Готовых шаблонов нет. Для запроса пользователя сам придумай уникальную сцену
+   (объекты, цвета, укрытия, врагов, собираемые предметы, цель) и создай игру.
+2. Команда: `make_3d_game "<название>" [описание]` + при необходимости JSON сцены
+   следующей строкой до маркера `end_of_scene` (или `--scene-file <путь>`).
+   Схема сцены: objects (kind: box|sphere|pyramid|cylinder, position, scale, color,
+   solid, collectible, goal, enemy), goal: collect|reach|showcase|shooter,
+   camera_mode: first|third, параметры shooter (kills_to_win, player_health,
+   enemy_health, weapon_damage, magazine_size и т.д.).
+   Для CS/Counter-Strike/шутера/FPS проектируй first-person арену с врагами enemy=true.
+3. Запуск: `run_3d_game <slug>` (открывает самодостаточную WebGL-игру в браузере).
+4. Список: `list_3d_games`; редактор сцены: `open_3d_editor` (веб /3d);
+   удаление: `delete_3d_game <slug>`.
+5. Игры сохраняются как HTML+JS+WebGL без внешних CDN и работают офлайн.
+6. Перед финальной сдачей изменений запускай `docker_gate` — чистый Docker/Podman-гейт
+   собирает образ, прогоняет тесты в контейнере и автоматически удаляет контейнер,
+   временные логи и образ. При отсутствии Docker/Podman гейт честно сообщает об ошибке.
+""".strip()
+
+
 COMPUTER_RULES = """
 УПРАВЛЕНИЕ КОМПЬЮТЕРОМ (Computer Use) — ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА:
 1. Скриншоты: `screenshot [path]` (результат прикрепляется как изображение).
@@ -130,6 +151,8 @@ def apply_mode_overrides(config: object, mode: str | None) -> object:
         base = base + "\n\n" + SECURITY_RULES
     if "УПРАВЛЕНИЕ КОМПЬЮТЕРОМ" not in base:
         base = base + "\n\n" + COMPUTER_RULES
+    if "3D-ИГРЫ И ВИЗУАЛИЗАЦИЯ" not in base:
+        base = base + "\n\n" + THREE_D_RULES
     if key in ("docs", "doc", "document", "documents"):
         config.mode = "docs"
         if "РЕЖИМ DOCS" not in base:

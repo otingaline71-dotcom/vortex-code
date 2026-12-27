@@ -1,0 +1,12 @@
+services:
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: vortexcode-test:local
+    tmpfs:
+      - /tmp:rw,size=256m
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTEST_ADDOPTS: "-p no:cacheprovider -q"
+    command: ["python", "-m", "pytest", "-q"]

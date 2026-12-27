@@ -128,6 +128,15 @@ _STRUCTURED_COMMANDS = {
     "backups_list",
     "computer_cleanup",
     "cleanup_backups",
+    "make_3d_game",
+    "create_3d_game",
+    "list_3d_games",
+    "run_3d_game",
+    "open_3d_editor",
+    "delete_3d_game",
+    "docker_gate",
+    "container_gate",
+    "docker_test",
 }
 
 _ALWAYS_BLOCK_PATTERNS: list[tuple[str, re.Pattern[str]]] = [

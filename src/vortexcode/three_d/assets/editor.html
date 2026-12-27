@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>VortexCode — 3D Studio</title>
+<style>
+  :root { color-scheme: dark; --bg:#1e1e2e; --panel:#181825; --line:#313244; --text:#cdd6f4; --muted:#a6adc8; --accent:#89b4fa; --green:#a6e3a1; --red:#f38ba8; --yellow:#f9e2af; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; min-height:100vh; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:14px 22px; background:#11111b; border-bottom:1px solid var(--line); }
+  header h1 { margin:0; font-size:18px; color:#b4befe; }
+  header .links a { color:var(--accent); text-decoration:none; margin-left:14px; font-size:13px; }
+  .layout { display:grid; grid-template-columns: 280px 1fr 1fr; gap:14px; padding:14px; min-height:calc(100vh - 58px); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:10px; min-width:0; }
+  .card h2 { margin:0; font-size:13px; letter-spacing:.04em; text-transform:uppercase; color:#b4befe; }
+  label { font-size:12px; color:var(--muted); }
+  input, select, textarea { width:100%; background:#11111b; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 10px; font:inherit; font-size:13px; }
+  textarea { resize:vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px; line-height:1.45; min-height:420px; }
+  button { cursor:pointer; border:0; border-radius:8px; padding:9px 12px; font-weight:650; font-size:13px; background:#313244; color:var(--text); }
+  button:hover { filter:brightness(1.12); }
+  button.primary { background:var(--accent); color:#11111b; }
+  button.green { background:var(--green); color:#11111b; }
+  button.red { background:var(--red); color:#11111b; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .row > * { flex:1; min-width:0; }
+  .game-item { width:100%; text-align:left; display:flex; justify-content:space-between; gap:8px; align-items:center; padding:9px 10px; background:#11111b; border:1px solid var(--line); }
+  .game-item.active { border-color:var(--accent); background:#242438; }
+  .game-item small { color:var(--muted); display:block; margin-top:2px; }
+  .tag { font-size:11px; padding:2px 7px; border-radius:999px; background:#313244; color:#89dceb; }
+  #games-list { display:flex; flex-direction:column; gap:8px; max-height:320px; overflow:auto; }
+  #status { font-size:12px; color:var(--muted); white-space:pre-wrap; min-height:18px; }
+  #status.error { color:var(--red); }
+  #status.ok { color:var(--green); }
+  #preview-wrap { flex:1; min-height:420px; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#11111b; }
+  iframe { width:100%; height:100%; border:0; min-height:420px; display:block; }
+  .hint { color:var(--muted); font-size:12px; line-height:1.5; }
+  @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } textarea { min-height:260px; } #preview-wrap, iframe { min-height:360px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🧊 VortexCode 3D Studio</h1>
+  <div class="links">
+    <a href="/">← Дашборд</a>
+    <a href="/model-center">AI Model Center</a>
+  </div>
+</header>
+<main class="layout">
+  <section class="card">
+    <h2>3D-игры</h2>
+    <label>Название новой игры</label>
+    <input id="new-name" type="text" placeholder="Например: Космический сбор" />
+    <label>Описание для ИИ (необязательно)</label>
+    <input id="new-prompt" type="text" placeholder="Например: арена с врагами и укрытиями" />
+    <button id="create-btn" class="primary">＋ Создать 3D-игру</button>
+    <div class="row">
+      <button id="refresh-btn">↻ Обновить</button>
+      <button id="open-editor-btn">🌐 Редактор</button>
+    </div>
+    <div id="games-list"></div>
+    <div class="hint">Игры сохраняются как самодостаточные HTML+WebGL и запускаются офлайн в браузере.</div>
+  </section>
+
+  <section class="card">
+    <h2>Сцена и параметры</h2>
+    <label for="game-name">Название игры</label>
+    <input id="game-name" type="text" placeholder="Выбери игру слева" />
+    <label for="game-desc">Описание</label>
+    <input id="game-desc" type="text" placeholder="Краткое описание" />
+    <label for="scene-json">Scene JSON — объекты, цвета, игрок, цель</label>
+    <textarea id="scene-json" spellcheck="false" placeholder='{"title":"...","objects":[...]}'></textarea>
+    <div class="row">
+      <button id="save-btn" class="primary">💾 Сохранить</button>
+      <button id="run-btn" class="green">▶ Запустить</button>
+      <button id="delete-btn" class="red">🗑 Удалить</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Предпросмотр игры</h2>
+    <div id="preview-wrap"><iframe id="game-frame" title="3D preview" src="about:blank"></iframe></div>
+    <div id="status">Выбери игру или создай новую.</div>
+    <div class="hint">Управление: WASD / стрелки — движение, мышь — обзор, Space — прыжок, R — рестарт.</div>
+  </section>
+</main>
+<script>
+(function () {
+  "use strict";
+  var state = { games: [], selected: null };
+  var importUrl = new URLSearchParams(location.search).get("game") || "";
+  var el = function (id) { return document.getElementById(id); };
+  function setStatus(text, kind) {
+    var node = el("status");
+    node.textContent = text || "";
+    node.className = kind || "";
+  }
+  async function api(path, options) {
+    var resp = await fetch(path, Object.assign({headers: {"Content-Type": "application/json"}}, options || {}));
+    var data = null;
+    try { data = await resp.json(); } catch (e) { data = null; }
+    if (!resp.ok) throw new Error((data && (data.detail || data.message)) || ("HTTP " + resp.status));
+    return data;
+  }
+  function selectedGame() {
+    return state.games.find(function (g) { return g.slug === state.selected; }) || null;
+  }
+  function renderList() {
+    var list = el("games-list");
+    list.innerHTML = "";
+    if (!state.games.length) {
+      list.innerHTML = '<div class="hint">Пока нет 3D-игр. Создай первую слева.</div>';
+      return;
+    }
+    state.games.forEach(function (g) {
+      var btn = document.createElement("button");
+      btn.className = "game-item" + (g.slug === state.selected ? " active" : "");
+      btn.innerHTML = '<span>' + escapeHtml(g.name) + '<small>' + g.slug + ' · ' + g.objects + ' объектов</small></span><span class="tag">' + escapeHtml(g.goal || "3d") + '</span>';
+      btn.onclick = function () { selectGame(g.slug); };
+      list.appendChild(btn);
+    });
+  }
+  function escapeHtml(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];
+    });
+  }
+  async function refreshGames(preferSlug) {
+    var data = await api("/api/3d/games");
+    state.games = data.games || [];
+    var target = preferSlug || state.selected;
+    if (target && state.games.some(function (g) { return g.slug === target; })) {
+      state.selected = target;
+    } else if (state.games.length) {
+      state.selected = state.games[0].slug;
+    } else {
+      state.selected = null;
+    }
+    renderList();
+    if (state.selected) await selectGame(state.selected);
+    else clearEditor();
+  }
+  function clearEditor() {
+    el("game-name").value = "";
+    el("game-desc").value = "";
+    el("scene-json").value = "";
+    el("game-frame").src = "about:blank";
+  }
+  async function selectGame(slug) {
+    var game = await api("/api/3d/games/" + encodeURIComponent(slug));
+    state.selected = game.slug;
+    el("game-name").value = game.name || "";
+    el("game-desc").value = game.description || "";
+    el("scene-json").value = JSON.stringify(game.scene, null, 2);
+    el("game-frame").src = "/3d/games/" + encodeURIComponent(game.slug) + "/play";
+    renderList();
+    setStatus("Открыта игра: " + game.name + " (" + game.slug + ")", "ok");
+  }
+  async function createGame() {
+    try {
+      var name = el("new-name").value.trim() || "Моя 3D-игра";
+      var prompt = el("new-prompt").value.trim();
+      var game = await api("/api/3d/games", {method:"POST", body: JSON.stringify({name: name, prompt: prompt, description: prompt})});
+      el("new-name").value = "";
+      el("new-prompt").value = "";
+      await refreshGames(game.slug);
+      setStatus("Создана 3D-игра: " + game.name + " → " + game.slug, "ok");
+    } catch (e) { setStatus("Ошибка создания: " + e.message, "error"); }
+  }
+  async function saveGame() {
+    if (!state.selected) return setStatus("Сначала выбери игру.", "error");
+    try {
+      var scene = JSON.parse(el("scene-json").value);
+      var updated = await api("/api/3d/games/" + encodeURIComponent(state.selected), {
+        method: "PUT",
+        body: JSON.stringify({name: el("game-name").value.trim(), description: el("game-desc").value.trim(), scene: scene})
+      });
+      await refreshGames(updated.slug);
+      setStatus("Сохранено: " + updated.name, "ok");
+    } catch (e) { setStatus("Ошибка сохранения: " + e.message, "error"); }
+  }
+  async function runGame() {
+    if (!state.selected) return setStatus("Сначала выбери игру.", "error");
+    var url = "/3d/games/" + encodeURIComponent(state.selected) + "/play";
+    el("game-frame").src = url + "?t=" + Date.now();
+    window.open(url, "_blank", "noopener");
+    setStatus("Запуск: " + state.selected, "ok");
+  }
+  async function deleteGame() {
+    if (!state.selected) return;
+    if (!confirm("Удалить 3D-игру " + state.selected + "?")) return;
+    try {
+      await api("/api/3d/games/" + encodeURIComponent(state.selected), {method:"DELETE"});
+      var removed = state.selected;
+      state.selected = null;
+      await refreshGames();
+      setStatus("Удалено: " + removed, "ok");
+    } catch (e) { setStatus("Ошибка удаления: " + e.message, "error"); }
+  }
+  el("create-btn").onclick = createGame;
+  el("refresh-btn").onclick = function () { refreshGames().catch(function (e) { setStatus(e.message, "error"); }); };
+  el("open-editor-btn").onclick = function () { location.href = "/3d"; };
+  el("save-btn").onclick = saveGame;
+  el("run-btn").onclick = runGame;
+  el("delete-btn").onclick = deleteGame;
+  refreshGames(importUrl).catch(function (e) { setStatus("Ошибка загрузки: " + e.message, "error"); });
+})();
+</script>
+</body>
+</html>

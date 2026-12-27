@@ -62,6 +62,15 @@ _COMPUTER_COMMANDS = {
     "computer_backups", "backups_list", "computer_cleanup", "cleanup_backups",
 }
 
+_THREE_D_COMMANDS = {
+    "make_3d_game", "create_3d_game",
+    "list_3d_games", "run_3d_game", "open_3d_editor", "delete_3d_game",
+}
+
+_RELEASE_COMMANDS = {
+    "docker_gate", "container_gate", "docker_test",
+}
+
 
 def _strip_shell_wrapper(action: str) -> str:
     """Accept model-style `shell <cmd>` / `shell: <cmd>` prefixes transparently."""
@@ -387,6 +396,13 @@ class VortexEnv:
         self.approved_actions: set[str] = set()
         self.pending_confirmation: object | None = None
         self._computer_use: Any | None = None
+        self._games3d_manager: Any | None = None
+        try:
+            from vortexcode.three_d.manager import resolve_games_root
+
+            self._games3d_root: Path | None = resolve_games_root(self.workspace_dir, self.desktop_dir)
+        except Exception:
+            self._games3d_root = None
 
         self.plugins_settings = PluginsSettings.load_for_workspace(self.workspace_dir, self.config.plugins)
         self.tracer = HarnessTracer(
@@ -454,6 +470,20 @@ class VortexEnv:
                 desktop_dir=self.desktop_dir,
             )
         return self._computer_use
+
+    def get_3d_manager(self):
+        """Lazily construct the 3D games manager rooted in the user's games folder."""
+        if self._games3d_manager is None:
+            from vortexcode.three_d.manager import ThreeDGameManager, create_game_manager
+
+            # Use the games root captured at construction time: task helpers may
+            # temporarily point ``desktop_dir`` at a project folder, and 3D games
+            # must still land in the same persistent folder as the TUI/server.
+            if getattr(self, "_games3d_root", None) is not None:
+                self._games3d_manager = ThreeDGameManager(self._games3d_root)
+            else:
+                self._games3d_manager = create_game_manager(self.workspace_dir, self.desktop_dir)
+        return self._games3d_manager
 
     def get_state(self) -> dict[str, str]:
         return {
@@ -1238,6 +1268,12 @@ class VortexEnv:
         # 0. Desktop computer-use commands (screenshots, mouse, keyboard, wallpaper)
         if cmd in _COMPUTER_COMMANDS:
             return self._handle_computer_command(cmd, args, raw_arg_tail, lines)
+
+        if cmd in _THREE_D_COMMANDS:
+            return self._handle_3d_command(cmd, args, raw_arg_tail, lines)
+
+        if cmd in _RELEASE_COMMANDS:
+            return self._handle_release_command(cmd, args)
 
         # 1. Windowed File Viewer ACI commands
         if cmd == "open":
@@ -2028,6 +2064,180 @@ class VortexEnv:
             "Если все нужные правки готовы — вызови `submit <краткое описание сделанных изменений>`.\n"
             + self._render_window(self.open_file, center_line=max(1, start_line - 5))
         )
+
+    def _handle_3d_command(
+        self,
+        cmd: str,
+        args: list[str],
+        raw_arg_tail: str,
+        lines: list[str] | None = None,
+    ) -> str:
+        from vortexcode.three_d.builder import scene_from_text
+        from vortexcode.three_d.manager import ThreeDError
+
+        try:
+            manager = self.get_3d_manager()
+            if cmd in ("make_3d_game", "create_3d_game"):
+                if not args:
+                    raw_name = raw_arg_tail.strip().strip("\"'<>")
+                    if not raw_name:
+                        return (
+                            'Usage: make_3d_game "<название>" [описание] [JSON сцены в конце]'
+                        )
+                    args = [raw_name]
+                name = args[0]
+                rest = list(args[1:])
+                scene = None
+                html_code: str | None = None
+                scene_source = "fallback"
+                description_parts: list[str] = []
+                if "--html-file" in rest:
+                    idx = rest.index("--html-file")
+                    if idx + 1 < len(rest):
+                        html_path = Path(rest[idx + 1]).expanduser()
+                        if not html_path.is_absolute():
+                            html_path = (self.cwd / html_path).resolve()
+                        html_code = html_path.read_text(encoding="utf-8")
+                        scene_source = "html-file"
+                        description_parts = rest[:idx] + rest[idx + 2 :]
+                    else:
+                        return "Usage: make_3d_game \"<название>\" --html-file <file.html>"
+                elif "--scene-file" in rest:
+                    idx = rest.index("--scene-file")
+                    if idx + 1 < len(rest):
+                        scene_path = Path(rest[idx + 1]).expanduser()
+                        if not scene_path.is_absolute():
+                            scene_path = (self.cwd / scene_path).resolve()
+                        scene = scene_from_text(scene_path.read_text(encoding="utf-8"))
+                        scene_source = "scene-file"
+                        description_parts = rest[:idx] + rest[idx + 2 :]
+                    else:
+                        return "Usage: make_3d_game \"<название>\" --scene-file <file.json>"
+                else:
+                    description_parts = rest
+                    body_lines = list(lines or [])[1:]
+                    body = "\n".join(body_lines).strip()
+                    if body and "{" in body:
+                        scene = scene_from_text(body)
+                        scene_source = "scene-json"
+                description = " ".join(description_parts).strip()
+                prompt = " ".join([name, description]).strip()
+                record = manager.create_game(
+                    name,
+                    description=description,
+                    prompt=prompt,
+                    scene=scene,
+                    html=html_code,
+                )
+                kind_line = (
+                    f"сцена: {scene_source} · формат: {record.format} · объектов: {len(record.scene.objects)}"
+                    if record.format == "html"
+                    else f"сцена: {scene_source} · цель={record.scene.goal} · объектов: {len(record.scene.objects)}"
+                )
+                return (
+                    f"✅ 3D-игра создана: {record.name}\n"
+                    f"slug: {record.slug}\n"
+                    f"{kind_line}\n"
+                    f"папка: {manager.root / record.slug}\n"
+                    f"запуск: run_3d_game {record.slug}"
+                )
+            if cmd == "list_3d_games":
+                games = manager.list_games()
+                if not games:
+                    return (
+                        "3D-игр пока нет. Создай: "
+                        'make_3d_game "Моя игра" "описание игры"'
+                    )
+                rows = ["🎮 3D-игры:"]
+                for game in games:
+                    rows.append(
+                        f"- {game['slug']} · {game['name']} · цель={game['goal']} · "
+                        f"объектов={game['objects']} · {game['updated_at']}"
+                    )
+                return "\n".join(rows)
+            if cmd == "run_3d_game":
+                slug = args[0] if args else raw_arg_tail.strip().strip("\"'<>")
+                if not slug:
+                    return "Usage: run_3d_game <slug>"
+                port_raw = os.environ.get("VORTEX_CLIENT_PORT", "").strip()
+                port = int(port_raw) if port_raw.isdigit() else None
+                result = manager.run_game(slug, port=port, open_browser=True)
+                return (
+                    f"🎮 Запуск 3D-игры `{result['slug']}`\n"
+                    f"URL: {result['url']}\n"
+                    f"файл: {result['path']}\n"
+                    f"браузер: {'открыт' if result['opened'] else 'не открылся автоматически'}"
+                )
+            if cmd == "open_3d_editor":
+                port = 8765
+                if args and str(args[0]).isdigit():
+                    port = int(args[0])
+                elif os.environ.get("VORTEX_CLIENT_PORT", "").isdigit():
+                    port = int(os.environ["VORTEX_CLIENT_PORT"])
+                url = f"http://127.0.0.1:{port}/3d"
+                try:
+                    from vortexcode.desktop import open_in_browser
+
+                    opened = open_in_browser(url)
+                except Exception:
+                    opened = False
+                return (
+                    f"🧊 3D Studio: {url}\n"
+                    f"браузер: {'открыт' if opened else 'открой URL вручную (нужен запущенный server/Client Port)'}"
+                )
+            if cmd == "delete_3d_game":
+                slug = args[0] if args else raw_arg_tail.strip().strip("\"'<>")
+                if not slug:
+                    return "Usage: delete_3d_game <slug>"
+                removed = manager.delete_game(slug)
+                return (
+                    f"🗑 3D-игра удалена: {slug}"
+                    if removed
+                    else f"3D-игра не найдена: {slug}"
+                )
+        except (ThreeDError, ValueError) as exc:
+            return f"❌ 3D: {exc}"
+        except Exception as exc:
+            return f"❌ Ошибка 3D ({cmd}): {exc}"
+        return ""
+
+    def _handle_release_command(self, cmd: str, args: list[str]) -> str:
+        from vortexcode.release.docker_gate import run_docker_gate
+
+        workspace = self.workspace_dir
+        engine: str | None = None
+        keep_image = False
+        timeout = 900.0
+        index = 0
+        while index < len(args):
+            arg = str(args[index])
+            if arg == "--keep-image":
+                keep_image = True
+                index += 1
+            elif arg in ("--workspace", "-w") and index + 1 < len(args):
+                workspace = args[index + 1]
+                index += 2
+            elif arg == "--engine" and index + 1 < len(args):
+                engine = args[index + 1]
+                index += 2
+            elif arg == "--timeout" and index + 1 < len(args):
+                try:
+                    timeout = float(args[index + 1])
+                except ValueError:
+                    timeout = 900.0
+                index += 2
+            else:
+                index += 1
+        try:
+            result = run_docker_gate(
+                workspace=workspace,
+                engine=engine,
+                keep_image=keep_image,
+                timeout=timeout,
+            )
+        except Exception as exc:
+            return f"❌ Docker-гейт: {exc}"
+        return result.format_report()
 
     def _handle_computer_command(
         self,

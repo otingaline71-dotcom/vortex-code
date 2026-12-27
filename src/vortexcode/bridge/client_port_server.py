@@ -42,6 +42,8 @@ from vortexcode.environment.vortex_env import EnvironmentConfig, VortexEnv
 from vortexcode.model_center.api import create_model_center_router
 from vortexcode.plugins.project_setup import ProjectAutoConfigurator
 from vortexcode.plugins.web_reach import WebReachEngine
+from vortexcode.three_d.api import create_three_d_router
+from vortexcode.three_d.manager import create_game_manager
 
 
 class ColabRegisterRequest(BaseModel):
@@ -203,8 +205,13 @@ def create_app(workspace_dir: Path | None = None, port: int = 8765) -> FastAPI:
     app = FastAPI(
         title="VortexCode Agent Harness & Colab Bridge API",
         version=__version__,
-        description="Local Client Port Server for OpenCode SWE + EnIGMA Cybersecurity Agent Harness with Unified LLM Proxy, Execution Harness Telemetry & Web Inspector.",
+        description="Local Client Port Server for OpenCode SWE + EnIGMA Cybersecurity Agent Harness with Unified LLM Proxy, Execution Harness Telemetry, 3D Game Studio & Web Inspector.",
     )
+    if callable(getattr(state.env, "get_3d_manager", None)):
+        games3d = state.env.get_3d_manager()
+    else:
+        games3d = create_game_manager(state.env.workspace_dir, state.env.desktop_dir)
+    app.state.games3d = games3d
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -737,6 +744,7 @@ def create_app(workspace_dir: Path | None = None, port: int = 8765) -> FastAPI:
         return FileResponse(PACKAGE_DIR / "inspector" / "model_center.js", media_type="application/javascript")
 
     app.include_router(create_model_center_router())
+    app.include_router(create_three_d_router(games3d))
 
     return app
 

@@ -50,6 +50,7 @@ vortexcode = [
     "inspector/*.html",
     "inspector/*.css",
     "inspector/*.js",
+    "three_d/assets/*",
 ]
 
 [tool.pytest.ini_options]

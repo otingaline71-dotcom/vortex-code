@@ -19,7 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default="shell",
         help="Режим выполнения: shell (по умолчанию), server, run, verify, setup, doctor, "
-        "boot, sysinfo, fastfetch, solve, clean, reset, context, model, mcp, plugins, или любая команда плагина "
+        "boot, sysinfo, fastfetch, solve, clean, reset, context, model, mcp, 3d, docker-test, plugins, или любая команда плагина "
         "(см. `vortex plugins list`)",
     )
     parser.add_argument("-p", "--prompt", type=str, default="", help="Task or problem statement for 'run' mode")
@@ -57,6 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Orchestration pipeline for 'run' mode (feature, bugfix, security_audit, review)",
     )
     parser.add_argument("--test-cmd", type=str, default=None, help="Custom test command for 'verify' mode")
+    parser.add_argument(
+        "--docker",
+        action="store_true",
+        help="For 'verify': run the clean Docker/Podman test gate (build, test in container, auto-cleanup)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Scan and preview without modifying files (for 'setup' mode)")
     parser.add_argument("--apply", action="store_true", help="Apply generated project configuration (for 'setup' mode)")
     parser.add_argument("--force", action="store_true", help="Overwrite existing project config/rules (for 'setup' mode)")

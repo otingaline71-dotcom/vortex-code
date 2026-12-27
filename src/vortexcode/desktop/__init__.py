@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Iterable
 
@@ -121,6 +122,54 @@ def open_with_default(path: str | Path) -> bool:
         )
         return True
     except OSError:
+        return False
+
+
+def set_clipboard_text(text: str) -> bool:
+    """Put text into the system clipboard using Wayland/X11/macOS/Windows tools."""
+    if not text:
+        return False
+    commands: list[list[str]] = []
+    if sys.platform == "darwin" and shutil.which("pbcopy"):
+        commands.append(["pbcopy"])
+    if os.name == "nt" and shutil.which("clip"):
+        commands.append(["clip"])
+    if shutil.which("wl-copy"):
+        if os.environ.get("WAYLAND_DISPLAY"):
+            commands.insert(0, ["wl-copy"])
+        else:
+            commands.append(["wl-copy"])
+    if shutil.which("xclip"):
+        commands.append(["xclip", "-selection", "clipboard"])
+    if shutil.which("xsel"):
+        commands.append(["xsel", "--clipboard", "--input"])
+    for cmd in commands:
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=text,
+                capture_output=True,
+                text=True,
+                timeout=2.5,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    try:
+        import tkinter as tk
+
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            root.clipboard_clear()
+            root.clipboard_append(text)
+            root.update()
+            return True
+        finally:
+            root.destroy()
+    except Exception:
         return False
 
 

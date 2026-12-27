@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shlex
 import os
+import re
 import threading
 import time
 import webbrowser
@@ -22,6 +23,9 @@ from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
+from textual.color import Color
+from textual.style import Style as TuiStyle
 from textual.widgets import (
     Button,
     ContentSwitcher,
@@ -52,7 +56,10 @@ class _PromptTextArea(TextArea):
             return
         key = event.key
         if key == "enter":
-            sender = getattr(self.app, "action_send_prompt", None)
+            if self.id == "game3d-chat-input":
+                sender = getattr(self.app, "action_send_3d_prompt", None)
+            else:
+                sender = getattr(self.app, "action_send_prompt", None)
             if callable(sender):
                 sender()
             event.stop()
@@ -70,6 +77,83 @@ class _PromptTextArea(TextArea):
 _SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _SPINNER_COLORS = ("#89b4fa", "#b4befe", "#cba6f7", "#f5c2e7", "#89dceb", "#a6e3a1")
 _WAVE_BLOCKS = "▁▂▃▄▅▆▇█"
+_URL_RE = re.compile(r"https?://[^\s<>{}\[\]\"'`]+", re.IGNORECASE)
+
+
+def _extract_urls(text: str) -> list[str]:
+    found: list[str] = []
+    for match in _URL_RE.finditer(text or ""):
+        url = match.group(0).rstrip(".,;:!?)]}")
+        if url and url not in found:
+            found.append(url)
+    return found
+
+
+def _extract_links_from_renderable(obj: Any) -> list[str]:
+    if obj is None:
+        return []
+    if isinstance(obj, str):
+        return _extract_urls(obj)
+    if isinstance(obj, Text):
+        return _extract_urls(obj.plain)
+    if isinstance(obj, Markdown):
+        return _extract_urls(str(getattr(obj, "markup", "") or ""))
+    if isinstance(obj, Panel):
+        return _extract_links_from_renderable(obj.renderable)
+    if isinstance(obj, (list, tuple)):
+        found: list[str] = []
+        for item in obj:
+            for url in _extract_links_from_renderable(item):
+                if url not in found:
+                    found.append(url)
+        return found
+    if isinstance(obj, Content):
+        return _extract_urls(obj.plain)
+    return []
+
+
+class _LinksBar(Static):
+    """Clickable URL panel: click URL to open, click [копировать] to copy."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__("", **kwargs)
+        self._urls: list[str] = []
+
+    def set_links(self, urls: list[str]) -> None:
+        self._urls = list(urls)
+        if not self._urls:
+            self.display = False
+            self.update(Content(""))
+            return
+        self.display = True
+        content = Content()
+        content = content.append_text(
+            "ССЫЛКИ\n", TuiStyle(bold=True, foreground=Color.parse("#b4befe"))
+        )
+        visible_urls = self._urls[-4:]
+        for index, url in enumerate(visible_urls):
+            display = url if len(url) <= 72 else url[:69] + "…"
+            open_style = TuiStyle(
+                foreground=Color.parse("#89b4fa"), underline=True
+            ) + TuiStyle.from_meta({"@click": f"link({url!r})"})
+            copy_style = TuiStyle(foreground=Color.parse("#a6e3a1")) + TuiStyle.from_meta(
+                {"@click": f"copy_link({url!r})"}
+            )
+            content = content.append_text(
+                "🌐 ", TuiStyle(foreground=Color.parse("#89b4fa"))
+            )
+            content = content.append_text(display, open_style)
+            content = content.append_text("  ", TuiStyle())
+            content = content.append_text("[копировать]", copy_style)
+            if index != len(visible_urls) - 1:
+                content = content.append_text("\n", TuiStyle())
+        self.update(content)
+
+    async def action_link(self, href: str) -> None:
+        self.app.open_external_link(href)
+
+    async def action_copy_link(self, href: str) -> None:
+        self.app.copy_link_to_clipboard(href)
 
 
 class _ThinkingIndicator(Static):
@@ -255,6 +339,7 @@ class VortexTextualApp(App[str | None]):
         Binding("ctrl+2", "show_chat", "Чат", priority=True),
         Binding("ctrl+3", "show_models", "Модели", priority=True),
         Binding("ctrl+4", "show_diagnostics", "Диагностика", priority=True),
+        Binding("ctrl+5", "show_3d", "3D-Игры", priority=True),
         Binding("f12", "legacy_shell", "Классическая оболочка", priority=True),
         Binding("ctrl+q", "quit", "Выход", priority=True),
         Binding("ctrl+c", "quit", "Выход", show=False, priority=True),
@@ -307,7 +392,7 @@ class VortexTextualApp(App[str | None]):
 
     .nav {
         width: 1fr;
-        height: 3;
+        height: 2;
         margin-bottom: 1;
         padding: 0 1;
         border: none;
@@ -455,7 +540,18 @@ class VortexTextualApp(App[str | None]):
         background: #181825;
     }
 
-    #thinking-panel {
+    #links-bar {
+        display: none;
+        height: auto;
+        max-height: 7;
+        margin-top: 1;
+        padding: 0 1;
+        border: round #313244;
+        background: #181825;
+        color: #cdd6f4;
+    }
+
+    #thinking-panel, #game3d-thinking {
         display: none;
         height: 3;
         margin-top: 1;
@@ -465,7 +561,7 @@ class VortexTextualApp(App[str | None]):
         color: #b4befe;
     }
 
-    #thinking-panel.active {
+    #thinking-panel.active, #game3d-thinking.active {
         display: block;
         border: round #89b4fa;
         background: #1e1e2e;
@@ -510,7 +606,7 @@ class VortexTextualApp(App[str | None]):
         display: block;
     }
 
-    #page-models, #page-diagnostics {
+    #page-models, #page-diagnostics, #page-3d {
         height: 1fr;
     }
 
@@ -571,6 +667,84 @@ class VortexTextualApp(App[str | None]):
         margin: 1 0;
         border: round #313244;
         background: #181825;
+    }
+
+    #games3d-table {
+        height: 8;
+        margin: 1 0;
+        border: round #313244;
+        background: #181825;
+    }
+
+    #tabs-3d {
+        height: 3;
+    }
+
+    .tab-3d {
+        width: auto;
+        min-width: 16;
+        height: 3;
+        margin-right: 1;
+        border: round #313244;
+        background: #181825;
+        color: #a6adc8;
+    }
+
+    .tab-3d.active {
+        background: #313244;
+        color: #b4befe;
+        text-style: bold;
+        border: round #89b4fa;
+    }
+
+    #mode-switcher-3d {
+        height: 1fr;
+    }
+
+    .pane-3d {
+        height: 1fr;
+    }
+
+    #game3d-chat-title {
+        height: 1;
+        color: #b4befe;
+        text-style: bold;
+    }
+
+    #game3d-chat-log {
+        height: 1fr;
+        margin: 1 0;
+        padding: 0 1;
+        border: round #313244;
+        background: #181825;
+    }
+
+    #game3d-chat-composer {
+        height: 6;
+    }
+
+    #game3d-chat-input {
+        width: 1fr;
+        height: 5;
+        border: round #45475a;
+        background: #181825;
+    }
+
+    #game3d-chat-send {
+        width: 22;
+        height: 3;
+        margin: 1 0 0 1;
+    }
+
+    #game3d-open-last {
+        width: 18;
+        height: 3;
+        margin: 1 0 0 1;
+    }
+
+    #game3d-chat-status {
+        height: 1;
+        color: #a6adc8;
     }
 
     #model-actions {
@@ -634,6 +808,10 @@ class VortexTextualApp(App[str | None]):
         self._busy = False
         self._operation: str | None = None
         self._pending_prompt_tokens = 0
+        self._chat_links: list[str] = []
+        self._selected_game3d_slug: str | None = None
+        self._last_3d_game_slug: str | None = None
+        self._games3d_manager: Any | None = None
         self._cancel_requested = threading.Event()
         self._command_items: list[tuple[str, str, str, bool]] = []
         self._command_selected = 0
@@ -658,6 +836,7 @@ class VortexTextualApp(App[str | None]):
                 yield Button("◉  Чат", id="nav-chat", classes="nav")
                 yield Button("◈  Модели", id="nav-models", classes="nav")
                 yield Button("⚙  Диагностика", id="nav-diagnostics", classes="nav")
+                yield Button("🧊  3D-Игры", id="nav-3d", classes="nav")
                 yield Static("", id="sidebar-status")
 
             with ContentSwitcher(id="pages", initial="page-overview"):
@@ -712,6 +891,7 @@ class VortexTextualApp(App[str | None]):
                         highlight=True,
                         markup=False,
                     )
+                    yield _LinksBar(id="links-bar")
                     yield _ThinkingIndicator(id="thinking-panel")
                     with Horizontal(id="composer"):
                         yield _PromptTextArea(
@@ -805,6 +985,53 @@ class VortexTextualApp(App[str | None]):
                     yield Static("СОСТОЯНИЕ СИСТЕМЫ", classes="page-title")
                     yield Static("", id="diagnostics-report")
 
+                with Vertical(id="page-3d", classes="page"):
+                    with Horizontal(id="tabs-3d"):
+                        yield Button("💬 3D-Чат", id="tab-3d-chat", classes="tab-3d active")
+                        yield Button("🎮 Игры", id="tab-3d-games", classes="tab-3d")
+                    with ContentSwitcher(id="mode-switcher-3d", initial="pane-3d-chat"):
+                        with Vertical(id="pane-3d-chat", classes="pane-3d"):
+                            yield Static(
+                                "3D-ЧАТ · ИИ СОБИРАЕТ СЦЕНУ С НУЛЯ — БЕЗ ШАБЛОНОВ",
+                                id="game3d-chat-title",
+                            )
+                            yield RichLog(
+                                id="game3d-chat-log",
+                                auto_scroll=True,
+                                wrap=True,
+                                highlight=True,
+                                markup=False,
+                            )
+                            yield _ThinkingIndicator(id="game3d-thinking")
+                            with Horizontal(id="game3d-chat-composer"):
+                                yield _PromptTextArea(
+                                    placeholder="Опиши любую игру: «арена как CS 1.6 с ботами»…",
+                                    id="game3d-chat-input",
+                                    soft_wrap=True,
+                                    show_line_numbers=False,
+                                )
+                                yield Button(
+                                    "Создать и открыть",
+                                    id="game3d-chat-send",
+                                    variant="primary",
+                                )
+                                yield Button("▶ В браузер", id="game3d-open-last")
+                            yield Static("", id="game3d-chat-status")
+                        with VerticalScroll(id="pane-3d-games", classes="pane-3d"):
+                            yield Static("3D-ИГРЫ · WEBGL STUDIO", classes="page-title")
+                            yield Static(
+                                "Готовых шаблонов нет: любую игру ИИ собирает с нуля во вкладке «3D-Чат». "
+                                "Здесь — список созданных игр, запуск, редактор и удаление.",
+                                classes="form-note",
+                            )
+                            with Horizontal(id="model-actions"):
+                                yield Button("▶ Запустить игру", id="run-3d-game", variant="primary")
+                                yield Button("🌐 3D Studio", id="open-3d-editor")
+                                yield Button("↻ Обновить", id="refresh-3d-games")
+                                yield Button("🗑 Удалить", id="delete-3d-game", variant="error")
+                            yield DataTable(id="games3d-table", cursor_type="row")
+                            yield Static("", id="game3d-status", classes="form-note")
+
         yield Footer()
 
     def on_mount(self) -> None:
@@ -812,6 +1039,8 @@ class VortexTextualApp(App[str | None]):
         self._refresh_models()
         self._refresh_cloud_provider_select()
         self._refresh_diagnostics()
+        self._refresh_3d_games()
+        self._show_3d_tab("chat")
         self._hide_command_menu()
         self._write_panel(
             "VortexCode",
@@ -820,6 +1049,19 @@ class VortexTextualApp(App[str | None]):
                 style="#cdd6f4",
             ),
             "#45475a",
+        )
+        self._write_3d_panel(
+            "3D-ЧАТ · ИИ-КОНСТРУКТОР",
+            Text(
+                "Опиши любую игру словами — ИИ сам придумает уровень, объекты, противников, "
+                "цвета и правила с нуля, без готовых шаблонов. После сборки игра сразу "
+                "откроется в браузере. Можно писать название идеи или целый сценарий.",
+                style="#cdd6f4",
+            ),
+            "#45475a",
+        )
+        self._set_3d_chat_status(
+            "Опиши игру словами или нажми «▶ В браузер» для последней созданной."
         )
         self._load_recent_history()
         self._schedule_update_check()
@@ -1754,6 +1996,557 @@ class VortexTextualApp(App[str | None]):
         report.append(memory)
         self.query_one("#diagnostics-report", Static).update(report)
 
+    def _3d_manager(self):
+        if self._games3d_manager is None:
+            env = getattr(self.runtime, "env", None)
+            if env is not None and callable(getattr(env, "get_3d_manager", None)):
+                self._games3d_manager = env.get_3d_manager()
+            else:
+                from vortexcode.three_d.manager import create_game_manager
+
+                workspace = getattr(env, "workspace_dir", self.workspace_dir)
+                desktop = getattr(env, "desktop_dir", None)
+                self._games3d_manager = create_game_manager(workspace, desktop)
+        return self._games3d_manager
+
+    # ------------------------------------------------------------------ 3D chat
+    def _write_3d_panel(self, title: str, content: Any, border: str) -> None:
+        try:
+            log = self.query_one("#game3d-chat-log", RichLog)
+        except Exception:
+            return
+        log.write(Panel(content, title=title, border_style=border, padding=(0, 1)))
+
+    def _append_3d_chat(self, title: str, message: str, style: str = "#cdd6f4", border: str = "#89b4fa") -> None:
+        self._write_3d_panel(title, Text(redact_secrets(message), style=style), border)
+
+    def _set_3d_chat_status(self, message: str, error: bool = False) -> None:
+        try:
+            self.query_one("#game3d-chat-status", Static).update(
+                Text(redact_secrets(message), style="#f38ba8" if error else "#a6adc8")
+            )
+        except Exception:
+            pass
+
+    def _show_3d_tab(self, tab: str) -> None:
+        target = "pane-3d-games" if tab == "games" else "pane-3d-chat"
+        try:
+            self.query_one("#mode-switcher-3d", ContentSwitcher).current = target
+            self.query_one("#tab-3d-chat", Button).set_class(tab != "games", "active")
+            self.query_one("#tab-3d-games", Button).set_class(tab == "games", "active")
+            if tab == "games":
+                self._refresh_3d_games()
+            else:
+                try:
+                    pages = self.query_one("#pages", ContentSwitcher)
+                    if pages.current == "page-3d":
+                        self.query_one("#game3d-chat-input", TextArea).focus()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _snapshot_3d_games(self) -> dict[str, str]:
+        try:
+            return {record.slug: record.updated_at for record in self._3d_manager().list_records()}
+        except Exception:
+            return {}
+
+    def _changed_3d_records(self, before: dict[str, str]) -> list[Any]:
+        try:
+            records = self._3d_manager().list_records()
+        except Exception:
+            return []
+        changed = [record for record in records if before.get(record.slug) != record.updated_at]
+        changed.sort(key=lambda record: record.updated_at, reverse=True)
+        return changed
+
+    @staticmethod
+    def _is_explicit_3d_create_request(text: str) -> bool:
+        low = (text or "").strip().lower()
+        mentions = any(
+            word in low
+            for word in (
+                "3d", "3д", "игру", "игра", "сцену", "лабиринт", "паркур",
+                "шутер", "fps", "арен", "гонк", "охот", "квест", "головолом",
+            )
+        )
+        create = any(
+            word in low
+            for word in ("созда", "сдела", "постро", "сгенер", "напиши", "create", "make", "build", "generate")
+        )
+        return mentions and create
+
+    @staticmethod
+    def _extract_3d_game_name(prompt: str) -> str:
+        text = (prompt or "").strip()
+        quoted = re.search(r'[«"\'“]([^»"\'”]{2,80})[»"\'”]', text)
+        if quoted:
+            return quoted.group(1).strip()
+        cleaned = re.sub(
+            r"(?i)^(?:пожалуйста[,\s]+)?(?:напиши|создай|сделай|построй|сгенерируй|создать|сделать|create|make|build)\s+",
+            "",
+            text,
+        ).strip()
+        cleaned = re.sub(
+            r"(?i)^(?:мне\s+)?(?:простую\s+|новую\s+)?(?:3d|3д)(?:[\s-]*(?:игру|игрушку|сцену|лабиринт|паркур|витрину|шутер|fps))?\s*",
+            "",
+            cleaned,
+        ).strip()
+        cleaned = re.sub(r"(?i)^(?:мне\s+)?(?:игру|игрушку|сцену|шутер|fps)\s+", "", cleaned).strip()
+        cleaned = re.sub(
+            r"(?i)^(?:на\s+подобие|похожую\s+на|в\s+стиле|типа|как)\s+",
+            "",
+            cleaned,
+        ).strip()
+        cleaned = re.sub(r"(?i)^(?:про|о|об)\s+", "", cleaned).strip()
+        cleaned = cleaned.strip(" .,:;!?-—")
+        if re.search(r"(?i)(?:^|[^a-zа-яё])(?:cs|кс|counter|контр)", text):
+            if "1.6" in text or "1,6" in text or "1 6" in text:
+                return "Counter-Strike 1.6"
+            return "Counter-Strike"
+        if not cleaned or len(cleaned) < 2 or cleaned.lower().startswith(("с ", "из ", "для ", "по ", "и ")):
+            cleaned = "3D-Игра"
+        return cleaned[:60].rstrip() or "3D-Игра"
+
+    def _create_3d_game_fallback_sync(self, prompt: str) -> Any:
+        from vortexcode.three_d.builder import fallback_scene_from_prompt
+
+        name = self._extract_3d_game_name(prompt)
+        scene = fallback_scene_from_prompt(" ".join([name, prompt]))
+        if not scene.title:
+            scene.title = name
+        return self._3d_manager().create_game(
+            name,
+            description="Создано из чата VortexCode",
+            prompt=prompt,
+            scene=scene,
+        )
+
+    def _extract_existing_3d_slug(self, user_prompt: str, response: str) -> str | None:
+        try:
+            records = self._3d_manager().list_records()
+        except Exception:
+            return None
+        low_prompt = (user_prompt or "").lower()
+        low_response = (response or "").lower()
+        for record in records:
+            if record.slug.lower() in low_prompt or record.name.lower() in low_prompt:
+                return record.slug
+        if any(word in low_prompt for word in ("запуст", "откр", "покаж", "run", "play", "играть")):
+            for record in records:
+                if record.slug.lower() in low_response:
+                    return record.slug
+        return None
+
+    def _open_3d_game_in_browser(
+        self,
+        slug: str,
+        *,
+        announce_main: bool = False,
+        announce_3d: bool = True,
+    ) -> dict[str, Any] | None:
+        try:
+            record = self._3d_manager().get_record(slug)
+            self._selected_game3d_slug = slug
+            self._last_3d_game_slug = slug
+            result = self._3d_manager().run_game(slug, port=self.port, open_browser=True)
+        except Exception as exc:
+            message = f"Не удалось открыть 3D-игру {slug}: {redact_secrets(str(exc))}"
+            self._set_3d_chat_status(message, True)
+            self._set_3d_status(message, error=True)
+            if announce_main:
+                self._append_error(message)
+            return None
+        self._refresh_3d_games()
+        url = str(result.get("url") or "")
+        opened = bool(result.get("opened"))
+        text = f"{record.name} ({slug}) → {url}"
+        if opened:
+            text += "\nБраузер открыт — игра показывается в браузере."
+        else:
+            text += "\nБраузер не открылся автоматически — нажми «▶ В браузер» или открой ссылку вручную."
+        style = "#a6e3a1" if opened else "#f9e2af"
+        border = "#a6e3a1" if opened else "#f9e2af"
+        if announce_3d:
+            self._write_3d_panel("БРАУЗЕР", Text(text, style=style), border)
+        self._set_3d_chat_status(f"Игра {slug}: {url}")
+        self._set_3d_status(f"Открыта в браузере: {record.name} ({slug})")
+        if announce_main:
+            self._write_panel("3D-ИГРА", Text(text, style=style), border)
+            if url.startswith(("http://", "https://")):
+                self._register_links([url])
+        return result
+
+    def _open_last_3d_game(self) -> None:
+        slug = self._last_3d_game_slug or self._selected_game3d_slug
+        if not slug:
+            try:
+                records = self._3d_manager().list_records()
+                slug = records[0].slug if records else ""
+            except Exception:
+                slug = ""
+        if not slug:
+            self.notify("Пока нет 3D-игр — опиши игру в чате.", severity="warning")
+            self._set_3d_chat_status("Пока нет 3D-игр — сначала создай игру через чат.")
+            return
+        self._open_3d_game_in_browser(slug)
+
+    def _handle_main_3d_completion(
+        self,
+        response: str,
+        user_prompt: str,
+        before: dict[str, str],
+    ) -> None:
+        changed = self._changed_3d_records(before)
+        if not changed and self._is_explicit_3d_create_request(user_prompt):
+            try:
+                record = self._create_3d_game_fallback_sync(user_prompt)
+                changed = [record]
+                self._write_panel(
+                    "3D-ИГРА",
+                    Text(
+                        f"Сцена собрана из описания: {record.name} ({record.slug}) · "
+                        f"цель={record.scene.goal} · объектов={len(record.scene.objects)}",
+                        style="#a6e3a1",
+                    ),
+                    "#a6e3a1",
+                )
+            except Exception as exc:
+                self._append_error(f"Не удалось создать 3D-игру: {redact_secrets(str(exc))}")
+        if changed:
+            latest = changed[0]
+            self._refresh_3d_games()
+            self._open_3d_game_in_browser(latest.slug, announce_main=True, announce_3d=False)
+            return
+        self._refresh_3d_games()
+
+    def _handle_local_3d_command(self, prompt: str) -> bool:
+        low = (prompt or "").strip().lower()
+        manager = self._3d_manager()
+        try:
+            records = manager.list_records()
+        except Exception:
+            records = []
+        create_words = ("созда", "сдела", "постро", "сгенер", "напиши", "придум", "create", "make", "build", "generate")
+        if low in ("/clear", "/очистить"):
+            try:
+                self.query_one("#game3d-chat-log", RichLog).clear()
+            except Exception:
+                pass
+            self._set_3d_chat_status("3D-чат очищен.")
+            return True
+        if low in ("/list", "/список") or (
+            ("список" in low or "list" in low or "какие игры" in low)
+            and not any(word in low for word in create_words)
+        ):
+            lines = ["🎮 Созданные 3D-игры:"]
+            if records:
+                for record in records[:20]:
+                    lines.append(
+                        f"• {record.name} — slug: {record.slug} · цель: {record.scene.goal} · "
+                        f"объектов: {len(record.scene.objects)}"
+                    )
+            else:
+                lines.append("Пока пусто. Опиши игру — ИИ соберёт её с нуля.")
+            self._write_3d_panel("3D-ИГРЫ", Text("\n".join(lines), style="#cdd6f4"), "#89b4fa")
+            self._set_3d_chat_status(f"3D-игр: {len(records)}")
+            self._refresh_3d_games()
+            return True
+        if low in ("/editor", "/studio") or "3d studio" in low or "открой редактор" in low:
+            self._open_3d_editor()
+            return True
+        if any(word in low for word in ("удали", "удалить", "delete", "remove")):
+            matched = next(
+                (
+                    record
+                    for record in records
+                    if record.slug.lower() in low or record.name.lower() in low
+                ),
+                None,
+            )
+            if matched is None:
+                self._write_3d_panel(
+                    "3D-ИГРА",
+                    Text("Не нашёл такую игру для удаления. Напиши «список игр» для просмотра.", style="#f9e2af"),
+                    "#f9e2af",
+                )
+                return True
+            removed = manager.delete_game(matched.slug)
+            if self._selected_game3d_slug == matched.slug:
+                self._selected_game3d_slug = None
+            if self._last_3d_game_slug == matched.slug:
+                self._last_3d_game_slug = None
+            self._refresh_3d_games()
+            self._write_3d_panel(
+                "УДАЛЕНО",
+                Text(f"Игра «{matched.name}» ({matched.slug}) удалена." if removed else "Игра не найдена.", style="#a6e3a1"),
+                "#a6e3a1",
+            )
+            return True
+        run_intent = any(
+            word in low
+            for word in ("запусти", "запустить", "сыграй", "открой игру", "покажи игру", "run ", "play ", "открой в браузере")
+        )
+        if run_intent and not any(word in low for word in create_words):
+            matched = next(
+                (
+                    record
+                    for record in records
+                    if record.slug.lower() in low or record.name.lower() in low
+                ),
+                None,
+            )
+            if matched is None and "последн" in low and records:
+                matched = sorted(records, key=lambda item: item.updated_at)[-1]
+            if matched is not None:
+                self._open_3d_game_in_browser(matched.slug)
+                return True
+            self._write_3d_panel(
+                "3D-ИГРА",
+                Text("Не нашёл такую игру. Напиши «список игр» или создай новую.", style="#f9e2af"),
+                "#f9e2af",
+            )
+            return True
+        return False
+
+    def _submit_3d_prompt(self, raw_prompt: str) -> None:
+        prompt = (raw_prompt or "").strip()
+        if not prompt:
+            return
+        if self._busy:
+            self.notify("Агент уже выполняет задачу.", severity="warning")
+            return
+        self._hide_command_menu()
+        self._show_page("3d")
+        self._show_3d_tab("chat")
+        self._write_3d_panel("ВЫ", Text(redact_secrets(prompt), style="#cdd6f4"), "#89b4fa")
+        if self._handle_local_3d_command(prompt):
+            return
+        self._operation = "agent_3d"
+        self._cancel_requested.clear()
+        self._pending_prompt_tokens = self._estimate_text_tokens(prompt)
+        self._set_3d_chat_status("ИИ проектирует сцену с нуля…")
+        self._set_busy(True)
+        self._run_3d_ai_build(prompt)
+
+    def action_send_3d_prompt(self) -> None:
+        try:
+            composer = self.query_one("#game3d-chat-input", TextArea)
+        except Exception:
+            return
+        prompt = composer.text
+        composer.clear()
+        self._submit_3d_prompt(prompt)
+
+    def _finish_3d_ai_build(self, prompt: str, scene: Any, source: str) -> None:
+        name = self._extract_3d_game_name(prompt)
+        if not scene.title:
+            scene.title = name
+        try:
+            record = self._3d_manager().create_game(
+                name,
+                description=prompt[:500],
+                prompt=prompt,
+                scene=scene,
+            )
+        except Exception as exc:
+            message = f"Не удалось сохранить 3D-игру: {redact_secrets(str(exc))}"
+            self._write_3d_panel("ОШИБКА", Text(message, style="#f38ba8"), "#f38ba8")
+            self._set_3d_chat_status(message, True)
+            return
+        enemies = sum(1 for obj in record.scene.objects if obj.enemy)
+        collectibles = sum(1 for obj in record.scene.objects if obj.collectible)
+        source_label = (
+            "ИИ собрал сцену с нуля"
+            if source == "ai"
+            else "ИИ был недоступен — сцену собрал локальный процедурный генератор"
+        )
+        lines = [
+            f"{source_label}: {record.name}",
+            f"slug: {record.slug}",
+            f"цель: {record.scene.goal} · объектов: {len(record.scene.objects)} · "
+            f"врагов: {enemies} · собираемых: {collectibles}",
+            f"папка: {self._3d_manager().root / record.slug}",
+        ]
+        self._write_3d_panel("ИИ-СЦЕНА", Text("\n".join(lines), style="#a6e3a1"), "#a6e3a1")
+        self._refresh_3d_games()
+        self._open_3d_game_in_browser(record.slug)
+
+    @staticmethod
+    def _extract_html_title(html_code: str) -> str:
+        import html as html_lib
+
+        match = re.search(r"<title[^>]*>(.*?)</title>", str(html_code or ""), re.S | re.I)
+        if not match:
+            return ""
+        title = html_lib.unescape(re.sub(r"<[^>]+>", " ", match.group(1)))
+        title = " ".join(title.split()).strip()
+        if not title or title.lower() in ("vortexcode game", "game", "игра", "document"):
+            return ""
+        return title[:60]
+
+    def _finish_3d_html_build(self, prompt: str, html_code: str, source: str) -> None:
+        name = self._extract_html_title(html_code) or self._extract_3d_game_name(prompt)
+        try:
+            record = self._3d_manager().create_game(
+                name,
+                description=prompt[:500],
+                prompt=prompt,
+                html=html_code,
+            )
+        except Exception as exc:
+            message = f"Не удалось сохранить HTML-игру: {redact_secrets(str(exc))}"
+            self._write_3d_panel("ОШИБКА", Text(message, style="#f38ba8"), "#f38ba8")
+            self._set_3d_chat_status(message, True)
+            return
+        source_label = "ИИ написал полноценную игру с нуля" if source == "ai" else "Локальный HTML-генератор"
+        lines = [
+            f"{source_label}: {record.name}",
+            f"slug: {record.slug}",
+            f"формат: HTML/JS (самодостаточная игра) · размер: {len(html_code)} байт",
+            f"папка: {self._3d_manager().root / record.slug}",
+        ]
+        self._write_3d_panel("ИИ-ИГРА", Text("\n".join(lines), style="#a6e3a1"), "#a6e3a1")
+        self._refresh_3d_games()
+        self._open_3d_game_in_browser(record.slug)
+
+    @work(thread=True, exclusive=True, group="agent")
+    def _run_3d_ai_build(self, prompt: str) -> None:
+        try:
+            from vortexcode.three_d import builder as builder_mod
+
+            title = self._extract_3d_game_name(prompt)
+            if builder_mod.should_build_html(prompt):
+                try:
+                    html_code, source = builder_mod.generate_html_game_with_ai_detailed(
+                        prompt,
+                        title=title,
+                    )
+                except Exception as html_exc:
+                    # Last-resort local scene fallback if the model cannot write HTML.
+                    scene = builder_mod.fallback_scene_from_prompt(prompt)
+                    self._post_from_worker(
+                        self._write_3d_panel,
+                        "ПРЕДУПРЕЖДЕНИЕ",
+                        Text(
+                            "ИИ не смог собрать HTML-игру: "
+                            f"{redact_secrets(str(html_exc))}. "
+                            "Создана простая 3D-сцена локальным генератором.",
+                            style="#f9e2af",
+                        ),
+                        "#f9e2af",
+                    )
+                    self._post_from_worker(self._finish_3d_ai_build, prompt, scene, "fallback")
+                    return
+                self._post_from_worker(self._finish_3d_html_build, prompt, html_code, source)
+                return
+            scene, source = builder_mod.generate_scene_with_ai_detailed(
+                prompt,
+                title=title,
+            )
+            self._post_from_worker(self._finish_3d_ai_build, prompt, scene, source)
+        except KeyboardInterrupt:
+            self._post_from_worker(
+                self._write_3d_panel,
+                "ЗАДАЧА ОСТАНОВЛЕНА",
+                Text("Генерация остановлена.", style="#f9e2af"),
+                "#f9e2af",
+            )
+            self._post_from_worker(self._set_3d_chat_status, "Остановлено.")
+        except Exception as exc:
+            message = f"Ошибка 3D-генератора: {redact_secrets(str(exc))}"
+            self._post_from_worker(
+                self._write_3d_panel,
+                "ОШИБКА",
+                Text(message, style="#f38ba8"),
+                "#f38ba8",
+            )
+            self._post_from_worker(self._set_3d_chat_status, message, True)
+        finally:
+            self._post_from_worker(self._set_busy, False)
+
+    def _refresh_3d_games(self) -> None:
+        try:
+            table = self.query_one("#games3d-table", DataTable)
+        except Exception:
+            return
+        table.clear(columns=True)
+        table.add_columns("ИГРА", "SLUG", "ЦЕЛЬ", "ОБЪЕКТОВ", "ОБНОВЛЕНА")
+        try:
+            games = self._3d_manager().list_games()
+        except Exception as exc:
+            games = []
+            self._set_3d_status(f"Ошибка 3D-менеджера: {exc}", error=True)
+        slugs: list[str] = []
+        for game in games:
+            slug = str(game.get("slug") or "")
+            slugs.append(slug)
+            table.add_row(
+                str(game.get("name") or slug),
+                slug,
+                str(game.get("goal") or ""),
+                str(game.get("objects") or 0),
+                str(game.get("updated_at") or "")[:19].replace("T", " "),
+                key=slug,
+            )
+        if self._selected_game3d_slug not in slugs:
+            self._selected_game3d_slug = slugs[0] if slugs else None
+        if not games:
+            self._set_3d_status("3D-игр пока нет — опиши игру в 3D-Чате.")
+
+    def _set_3d_status(self, message: str, *, error: bool = False) -> None:
+        try:
+            self.query_one("#game3d-status", Static).update(
+                Text(message, style="#f38ba8" if error else "#a6e3a1")
+            )
+        except Exception:
+            pass
+
+    def _selected_3d_slug(self) -> str | None:
+        if self._selected_game3d_slug:
+            return self._selected_game3d_slug
+        try:
+            games = self._3d_manager().list_games()
+        except Exception:
+            games = []
+        return str(games[0]["slug"]) if games else None
+
+    def _run_selected_3d_game(self) -> None:
+        slug = self._selected_3d_slug()
+        if not slug:
+            self.notify("Сначала создай или выбери 3D-игру.", severity="warning")
+            return
+        try:
+            result = self._3d_manager().run_game(slug, port=self.port, open_browser=True)
+            message = f"Запуск 3D-игры: {result['url']}"
+            self._set_3d_status(message)
+            self.notify(message, severity="information")
+        except Exception as exc:
+            self._set_3d_status(f"Не удалось запустить 3D-игру: {redact_secrets(str(exc))}", error=True)
+            self.notify(f"Ошибка запуска 3D: {redact_secrets(str(exc))}", severity="error")
+
+    def _open_3d_editor(self) -> None:
+        url = f"http://127.0.0.1:{self.port}/3d"
+        webbrowser.open(url, new=2)
+        self._set_3d_status(f"3D Studio открыт в браузере: {url}")
+        self.notify(f"3D Studio: {url}", severity="information")
+
+    def _delete_selected_3d_game(self) -> None:
+        slug = self._selected_3d_slug()
+        if not slug:
+            self.notify("Нет 3D-игры для удаления.", severity="warning")
+            return
+        try:
+            removed = self._3d_manager().delete_game(slug)
+            self._selected_game3d_slug = None
+            self._refresh_3d_games()
+            message = f"3D-игра удалена: {slug}" if removed else f"3D-игра не найдена: {slug}"
+            self._set_3d_status(message, error=not removed)
+            self.notify(message, severity="information" if removed else "warning")
+        except Exception as exc:
+            self._set_3d_status(f"Ошибка удаления 3D-игры: {redact_secrets(str(exc))}", error=True)
+
     def _show_page(self, name: str) -> None:
         if name != "chat":
             self._hide_command_menu()
@@ -1764,6 +2557,7 @@ class VortexTextualApp(App[str | None]):
             "chat": "nav-chat",
             "models": "nav-models",
             "diagnostics": "nav-diagnostics",
+            "3d": "nav-3d",
         }
         for page, button_id in nav_ids.items():
             self.query_one(f"#{button_id}", Button).set_class(page == name, "active")
@@ -1771,6 +2565,9 @@ class VortexTextualApp(App[str | None]):
             self._refresh_models()
         elif name == "diagnostics":
             self._refresh_diagnostics()
+        elif name == "3d":
+            self._refresh_3d_games()
+            self._show_3d_tab("chat")
         elif name == "chat":
             self.query_one("#prompt-input", TextArea).focus()
 
@@ -1867,6 +2664,7 @@ class VortexTextualApp(App[str | None]):
         self._show_page("chat")
         transcript = self.query_one("#transcript", RichLog)
         transcript.clear()
+        self._clear_links()
         chat_title = str(info.get("chat_title") or title or "Новый чат")
         chat_num = info.get("chat_num")
         label = f"Чат #{chat_num} · {chat_title}" if chat_num else chat_title
@@ -1891,6 +2689,9 @@ class VortexTextualApp(App[str | None]):
     def action_show_diagnostics(self) -> None:
         self._show_page("diagnostics")
 
+    def action_show_3d(self) -> None:
+        self._show_page("3d")
+
     def action_legacy_shell(self) -> None:
         if self._busy:
             self.notify("Сначала дождись завершения задачи.", severity="warning")
@@ -1909,7 +2710,7 @@ class VortexTextualApp(App[str | None]):
             return
         if not self._busy:
             return
-        if self._operation == "agent":
+        if self._operation in ("agent", "agent_3d"):
             self._cancel_requested.set()
             self._set_agent_status("ОСТАНОВКА ПОСЛЕ ТЕКУЩЕГО ШАГА")
             self.notify("Останавливаю агента после текущего шага.", severity="warning")
@@ -1920,6 +2721,15 @@ class VortexTextualApp(App[str | None]):
         self._show_page("chat")
 
     def action_send_prompt(self) -> None:
+        focused = getattr(self, "focused", None)
+        on_3d_page = False
+        try:
+            on_3d_page = self.query_one("#pages", ContentSwitcher).current == "page-3d"
+        except Exception:
+            pass
+        if on_3d_page and getattr(focused, "id", None) == "game3d-chat-input":
+            self.action_send_3d_prompt()
+            return
         composer = self.query_one("#prompt-input", TextArea)
         prompt = composer.text
         composer.clear()
@@ -1940,6 +2750,22 @@ class VortexTextualApp(App[str | None]):
                 self._show_page("models")
         elif button_id == "nav-diagnostics":
             self._show_page("diagnostics")
+        elif button_id == "nav-3d":
+            self._show_page("3d")
+        elif button_id in ("tab-3d-chat", "tab-3d-games"):
+            self._show_3d_tab("games" if button_id == "tab-3d-games" else "chat")
+        elif button_id == "game3d-chat-send":
+            self.action_send_3d_prompt()
+        elif button_id == "game3d-open-last":
+            self._open_last_3d_game()
+        elif button_id == "run-3d-game":
+            self._run_selected_3d_game()
+        elif button_id == "open-3d-editor":
+            self._open_3d_editor()
+        elif button_id == "refresh-3d-games":
+            self._refresh_3d_games()
+        elif button_id == "delete-3d-game":
+            self._delete_selected_3d_game()
         elif button_id in ("action-legacy", "legacy-shell"):
             self.action_legacy_shell()
         elif button_id == "send-button":
@@ -1954,6 +2780,19 @@ class VortexTextualApp(App[str | None]):
             self._delete_cloud_key_from_form()
         elif button_id == "activate-prize-key":
             self._activate_prize_key_from_form()
+
+    @on(DataTable.RowSelected, "#games3d-table")
+    def _on_game3d_row_selected(self, event: DataTable.RowSelected) -> None:
+        slug = str(event.row_key.value or "")
+        if slug:
+            self._selected_game3d_slug = slug
+            try:
+                record = self._3d_manager().get_record(slug)
+                self._set_3d_status(
+                    f"Выбрана 3D-игра: {record.name} ({slug}) · объектов={len(record.scene.objects)}"
+                )
+            except Exception:
+                pass
 
     @on(DataTable.RowSelected, "#model-table")
     def _on_model_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -2144,6 +2983,7 @@ class VortexTextualApp(App[str | None]):
             self.action_legacy_shell()
         elif command in ("/clear", "/clear-chat"):
             self.query_one("#transcript", RichLog).clear()
+            self._clear_links()
         elif command == "/mode":
             if not args:
                 self.notify(f"Текущий режим: {self.harness_mode}", severity="information")
@@ -2237,8 +3077,9 @@ class VortexTextualApp(App[str | None]):
         self._operation = "agent"
         self._cancel_requested.clear()
         self._pending_prompt_tokens = self._estimate_text_tokens(str(prompt or ""))
+        before = self._snapshot_3d_games()
         self._set_busy(True)
-        self._run_agent_task(prompt)
+        self._run_agent_task(prompt, before)
 
     def _attach_path(self, raw_path: str) -> None:
         if not raw_path:
@@ -2257,9 +3098,60 @@ class VortexTextualApp(App[str | None]):
         self._refresh_overview()
 
     def _write_panel(self, title: str, content: Any, border: str) -> None:
+        self._register_links(_extract_links_from_renderable(content))
         self.query_one("#transcript", RichLog).write(
             Panel(content, title=title, border_style=border, padding=(0, 1))
         )
+
+    def _register_links(self, urls: list[str]) -> None:
+        if not urls:
+            return
+        changed = False
+        for url in urls:
+            if url not in self._chat_links:
+                self._chat_links.append(url)
+                changed = True
+        if changed:
+            self._chat_links = self._chat_links[-8:]
+            self._refresh_links_bar()
+
+    def _refresh_links_bar(self) -> None:
+        try:
+            bar = self.query_one("#links-bar", _LinksBar)
+        except Exception:
+            return
+        bar.set_links(self._chat_links)
+
+    def _clear_links(self) -> None:
+        self._chat_links.clear()
+        self._refresh_links_bar()
+
+    def open_external_link(self, url: str) -> None:
+        if not re.match(r"^https?://", url or "", re.IGNORECASE):
+            self.notify("Поддерживаются только http(s)-ссылки.", severity="warning")
+            return
+        try:
+            from vortexcode.desktop import open_in_browser
+
+            opened = open_in_browser(url)
+        except Exception:
+            opened = False
+        if opened:
+            self.notify(f"Открываю ссылку: {url}", severity="information")
+        else:
+            self.notify(f"Не удалось открыть ссылку: {url}", severity="error")
+
+    def copy_link_to_clipboard(self, url: str) -> None:
+        try:
+            from vortexcode.desktop import set_clipboard_text
+
+            copied = set_clipboard_text(url)
+        except Exception:
+            copied = False
+        if copied:
+            self.notify(f"Ссылка скопирована: {url}", severity="information")
+        else:
+            self.notify("Не удалось скопировать ссылку в буфер обмена.", severity="error")
 
     def _append_error(self, message: str) -> None:
         self._write_panel("ОШИБКА", Text(redact_secrets(message), style="#f38ba8"), "#f38ba8")
@@ -2276,13 +3168,16 @@ class VortexTextualApp(App[str | None]):
                 stage = message.replace("Выполняется", "Размышляю")
             elif message.startswith("ОСТАНОВКА"):
                 stage = "Останавливаюсь после текущего шага"
+            if getattr(self, "_operation", None) == "agent_3d":
+                self._set_3d_chat_status(message.replace("Выполняется", "Агент работает"))
             self._set_thinking_stage(stage)
 
     def _set_thinking_stage(self, stage: str) -> None:
         if not self._busy or not stage:
             return
+        target = "#game3d-thinking" if getattr(self, "_operation", None) == "agent_3d" else "#thinking-panel"
         try:
-            self.query_one("#thinking-panel", _ThinkingIndicator).set_stage(stage)
+            self.query_one(target, _ThinkingIndicator).set_stage(stage)
         except Exception:
             pass
 
@@ -2290,23 +3185,46 @@ class VortexTextualApp(App[str | None]):
         self._busy = busy
         self.query_one("#prompt-input", TextArea).disabled = busy
         self.query_one("#send-button", Button).disabled = busy
+        for selector in ("#game3d-chat-input",):
+            try:
+                self.query_one(selector, TextArea).disabled = busy
+            except Exception:
+                pass
+        try:
+            self.query_one("#game3d-chat-send", Button).disabled = busy
+        except Exception:
+            pass
         try:
             thinking = self.query_one("#thinking-panel", _ThinkingIndicator)
         except Exception:
             thinking = None
+        try:
+            thinking_3d = self.query_one("#game3d-thinking", _ThinkingIndicator)
+        except Exception:
+            thinking_3d = None
         if busy:
-            if thinking is not None:
-                if self._operation == "agent":
-                    stage = "Анализирую задачу"
-                elif self._operation == "update":
-                    stage = "Проверяю обновления"
-                else:
-                    stage = "Выполняю операцию"
-                thinking.start(stage)
+            if self._operation == "agent_3d":
+                if thinking is not None:
+                    thinking.stop()
+                if thinking_3d is not None:
+                    thinking_3d.start("Создаю 3D-игру")
+            else:
+                if thinking_3d is not None:
+                    thinking_3d.stop()
+                if thinking is not None:
+                    if self._operation == "agent":
+                        stage = "Анализирую задачу"
+                    elif self._operation == "update":
+                        stage = "Проверяю обновления"
+                    else:
+                        stage = "Выполняю операцию"
+                    thinking.start(stage)
             self._refresh_sidebar_info()
         else:
             if thinking is not None:
                 thinking.stop()
+            if thinking_3d is not None:
+                thinking_3d.stop()
             self._pending_prompt_tokens = 0
             self._operation = None
             self._set_agent_status("ГОТОВО")
@@ -2320,9 +3238,12 @@ class VortexTextualApp(App[str | None]):
             pass
 
     def _append_event(self, title: str, content: Any, border: str) -> None:
+        if getattr(self, "_operation", None) == "agent_3d":
+            self._write_3d_panel(title, content, border)
+            return
         self._write_panel(title, content, border)
 
-    def _execute_prompt(self, prompt: str) -> str:
+    def _execute_prompt(self, prompt: str, *, for_3d: bool = False) -> str:
         if self._task_runner is not None:
             return str(self._task_runner(prompt, self.harness_mode))
 
@@ -2377,7 +3298,7 @@ class VortexTextualApp(App[str | None]):
             runtime.last_plan = plan
             return plan
 
-        if is_conversational_request(prompt) and self.harness_mode not in ("cybersec", "audit"):
+        if not for_3d and is_conversational_request(prompt) and self.harness_mode not in ("cybersec", "audit"):
             system = (
                 "You are VortexCode, a concise and helpful coding assistant. "
                 "This is ordinary conversation: do not modify files or call tools."
@@ -2395,8 +3316,8 @@ class VortexTextualApp(App[str | None]):
         project = None
         previous_dirs: tuple[Any, Any] | None = None
         previous_open_file = getattr(env, "open_file", None)
-        entry_hint = suggested_filename(prompt) if is_new_file_request(prompt) else ""
-        if is_new_file_request(prompt):
+        entry_hint = suggested_filename(prompt) if not for_3d and is_new_file_request(prompt) else ""
+        if not for_3d and is_new_file_request(prompt):
             project = prepare_project(project_name_for(prompt))
             previous_dirs = (env.desktop_dir, env.cwd)
             env.desktop_dir = Path(project.directory)
@@ -2473,12 +3394,17 @@ class VortexTextualApp(App[str | None]):
                 env.open_file = previous_open_file
 
     @work(thread=True, exclusive=True, group="agent")
-    def _run_agent_task(self, prompt: str) -> None:
+    def _run_agent_task(self, prompt: str, before: dict[str, str] | None = None) -> None:
         try:
             self._post_from_worker(self._set_agent_status, "ВЫПОЛНЯЕТСЯ")
             response = self._execute_prompt(prompt)
             self._post_from_worker(self._set_thinking_stage, "Формирую ответ")
-            self._post_from_worker(self._append_assistant, response)
+            self._post_from_worker(
+                self._handle_main_agent_response,
+                response,
+                prompt,
+                before or {},
+            )
         except KeyboardInterrupt:
             self._post_from_worker(
                 self._append_event,
@@ -2493,6 +3419,22 @@ class VortexTextualApp(App[str | None]):
             )
         finally:
             self._post_from_worker(self._set_busy, False)
+
+    def _handle_main_agent_response(
+        self,
+        response: str,
+        prompt: str,
+        before: dict[str, str],
+    ) -> None:
+        self._append_assistant(response)
+        try:
+            self._handle_main_3d_completion(
+                str(response or ""),
+                str(prompt or ""),
+                before,
+            )
+        except Exception as exc:
+            self._append_error(f"3D-автозапуск: {redact_secrets(str(exc))}")
 
     def _append_assistant(self, response: str) -> None:
         safe = redact_secrets(response).strip() or "Задача завершена без текстового ответа."

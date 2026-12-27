@@ -15,6 +15,7 @@ from vortexcode.run.run_single import run_single_task
 from .bootstrap import ServiceLauncher
 from .commands import (
     cmd_doctor,
+    cmd_docker_gate,
     cmd_mcp,
     cmd_nlp,
     cmd_plugins,
@@ -52,6 +53,8 @@ _BUILTIN_COMMANDS = {
     "context",
     "model",
     "mcp",
+    "3d",
+    "docker-test",
 }
 
 
@@ -101,6 +104,8 @@ def main() -> None:
         print(f"⚡ Starting VortexCode Client Port Server & Web UI at http://{args.host}:{args.port} ...")
         ServiceLauncher(LaunchOptions.from_args(args)).run_server_only()
     elif args.command == "verify":
+        if getattr(args, "docker", False):
+            sys.exit(cmd_docker_gate(["--workspace", str(args.workspace)]))
         sys.exit(cmd_verify(args.workspace, test_cmd=args.test_cmd))
     elif args.command == "setup":
         sys.exit(cmd_setup(args.workspace, dry_run=args.dry_run and not args.apply, force=args.force))
@@ -136,6 +141,12 @@ def main() -> None:
         sys.exit(cmd_mcp(extras))
     elif args.command == "context":
         sys.exit(cmd_context(extras))
+    elif args.command == "3d":
+        from vortexcode.three_d.cli import run_3d_cli
+
+        sys.exit(run_3d_cli(extras, workspace_dir=args.workspace, port=args.port))
+    elif args.command == "docker-test":
+        sys.exit(cmd_docker_gate(extras))
     elif args.command in ("reset", "wipe"):
         if "--yes" not in {a.lower() for a in extras}:
             print("VortexCode reset: это удалит состояние, модели и проекты.")

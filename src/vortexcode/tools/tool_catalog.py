@@ -95,6 +95,20 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec("repo_context", "GitHub", 'repo_context "<path>"', "Добавить файлы проекта в контекст."),
     ToolSpec("repo_open", "GitHub", 'repo_open "<path>"', "Открыть папку проекта в файловом менеджере."),
     ToolSpec("editor_open", "GitHub", 'editor_open "<path>"', "Открыть единственное окно Tkinter-редактора."),
+    # --- 3D Games / WebGL ---
+    ToolSpec("make_3d_game", "3D", 'make_3d_game "<название>" [описание]\\n<JSON сцены>\\nend_of_scene',
+             "Создать уникальную 3D-игру (WebGL) без шаблонов: ИИ сам проектирует сцену JSON (objects, враги, цель) или передаёт --scene-file."),
+    ToolSpec("list_3d_games", "3D", "list_3d_games", "Список созданных 3D-игр."),
+    ToolSpec("run_3d_game", "3D", "run_3d_game <slug>", "Запустить 3D-игру в браузере."),
+    ToolSpec("open_3d_editor", "3D", "open_3d_editor [port]", "Открыть веб-редактор 3D-игр (/3d)."),
+    ToolSpec("delete_3d_game", "3D", "delete_3d_game <slug>", "Удалить 3D-игру."),
+    # --- Release / Containers ---
+    ToolSpec(
+        "docker_gate",
+        "Проверка",
+        "docker_gate [--workspace <dir>] [--engine docker|podman] [--keep-image] [--timeout <sec>]",
+        "Чистый Docker/Podman-гейт: сборка образа, тесты в контейнере, автоочистка контейнера/логов/образа.",
+    ),
     # --- Verification ---
     ToolSpec("sandbox_test", "Проверка", 'sandbox_test ["<file>"]', "Песочница: AST + прогон теста."),
     ToolSpec("verify_output", "Проверка", 'verify_output "<file>"', "Проверить, что файл создан и не пуст."),
