@@ -29,6 +29,8 @@ def _clear_center_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("VORTEX_PRIZE_URL", raising=False)
     monkeypatch.delenv("VORTEX_PRIZE_VERIFY_URL", raising=False)
     monkeypatch.setenv("VORTEX_MCP_CONFIG", str(tmp_path / "empty_mcp.json"))
+    monkeypatch.setenv("VORTEX_PRIZE_REMOTE_SYNC", "0")
+    monkeypatch.delenv("VORTEX_PRIZE_VALID_DAYS", raising=False)
     (tmp_path / "empty_mcp.json").write_text('{"servers": {}}', encoding="utf-8")
 
 
@@ -98,6 +100,113 @@ def test_prize_activation_requires_issued_key_and_brands_state(monkeypatch, tmp_
         assert key not in events
         assert "deepseek" not in events.lower()
         assert "opencode" not in events.lower()
+    finally:
+        reset_center_for_tests()
+
+
+def test_activate_prize_key_grants_one_month_and_shows_validity(monkeypatch, tmp_path):
+    import time
+
+    _clear_center_env(monkeypatch, tmp_path)
+    from vortexcode.aaron import service as aaron_service
+    from vortexcode.model_center import get_center, reset_center_for_tests
+    from vortexcode.prizes import store
+
+    key = "oc_sk_month_license_key_1234567890"
+    store.record_issued_key(key, "coupon-term")
+    monkeypatch.setattr(
+        aaron_service,
+        "_validate_with_provider",
+        lambda value: {"ok": True, "latency_ms": 5.0},
+    )
+
+    reset_center_for_tests()
+    try:
+        center = get_center()
+        result = center.activate_prize_key(key)
+        expires_at = float(result["expires_at"])
+        assert result["valid_days"] == 30.0
+        assert 29.0 <= (expires_at - time.time()) / 86400.0 <= 31.0
+        assert result["valid_until"]
+        model = center.registry.get("aaron:main")
+        assert abs(float(model.config.get("license_expires_at")) - expires_at) < 1e-6
+        state = center.aaron_state()
+        assert state["ready"] is True and state["active"] is True
+        assert state["expired"] is False
+        assert 29.0 <= float(state["days_left"]) <= 31.0
+        assert state["valid_until"]
+
+        # Once the month is over, the model is no longer active or ready.
+        center.registry.update_status(
+            "aaron:main", config={"license_expires_at": time.time() - 5.0}
+        )
+        expired_state = center.aaron_state()
+        assert expired_state["expired"] is True
+        assert expired_state["ready"] is False and expired_state["active"] is False
+        assert center.registry.active_model_id == ""
+        assert "истёк" in center.registry.get("aaron:main").error
+    finally:
+        reset_center_for_tests()
+
+
+def test_aaron_activation_restores_in_new_copy_and_shows_gift_api_url(monkeypatch, tmp_path):
+    import time
+
+    _clear_center_env(monkeypatch, tmp_path)
+    from vortexcode.aaron import service as aaron_service
+    from vortexcode.model_center import get_center, reset_center_for_tests
+    from vortexcode.prizes import store
+
+    key = "oc_sk_restore_prize_key_1234567890"
+    expires_at = time.time() + 30 * 86400.0
+    monkeypatch.setenv("VORTEX_PRIZE_URL", "https://coupons.example.trycloudflare.com")
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    calls = []
+
+    def fake_post(url, json=None, timeout=None):
+        calls.append(url)
+        matches = isinstance(json, dict) and json.get("hash") == store.key_digest(key)
+        if url.endswith("/api/prize/verify"):
+            return FakeResponse(
+                {
+                    "issued": matches,
+                    "activated": matches,
+                    "expires_at": expires_at if matches else 0.0,
+                    "expired": False,
+                }
+            )
+        return FakeResponse({"ok": False, "issued": True, "already_used": True})
+
+    monkeypatch.setattr("requests.post", fake_post)
+
+    reset_center_for_tests()
+    try:
+        center = get_center()
+        # Fresh project copy: the key is still in the OS keyring, registry is new.
+        center.key_manager.set_key("aaron", key)
+        center.registry.update_status("aaron:main", "installed", availability="unknown")
+        center.registry.clear_active()
+
+        restored = aaron_service.restore_aaron_activation(center)
+        assert restored is not None
+        assert restored.status == "ready" and restored.availability == "available"
+        assert center.registry.active_model_id == "aaron:main"
+        assert abs(float(restored.config["license_expires_at"]) - expires_at) < 1e-6
+        assert any(url.endswith("/api/prize/verify") for url in calls)
+        state = center.aaron_state()
+        assert state["active"] is True and state["ready"] is True
+        assert state["expired"] is False and state["days_left"] > 29
+        assert state["coupon_url"] == "https://coupons.example.trycloudflare.com"
     finally:
         reset_center_for_tests()
 

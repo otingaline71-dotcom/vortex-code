@@ -215,22 +215,27 @@ def create_prizes_app() -> FastAPI:
         clean = _valid_hash(req.hash)
         if not clean:
             return JSONResponse({"issued": False, "activated": False, "error": "invalid hash"}, status_code=400)
+        store.ensure_schema()
         with store._LOCK:  # noqa: SLF001 - shared SQLite store
             con = store._connect(create=False)  # noqa: SLF001
             if con is None:
                 return JSONResponse({"issued": False, "activated": False})
             try:
                 row = con.execute(
-                    "SELECT activated_at FROM issued_keys WHERE key_hash = ? LIMIT 1", (clean,)
+                    "SELECT activated_at, expires_at FROM issued_keys WHERE key_hash = ? LIMIT 1", (clean,)
                 ).fetchone()
             except Exception:
-                return JSONResponse({"issued": False, "activated": False})
+                return JSONResponse({"issued": False, "activated": False, "expires_at": 0.0, "expired": False})
             finally:
                 con.close()
+        expires_at = float(row["expires_at"] or 0.0) if row is not None else 0.0
         return JSONResponse(
             {
                 "issued": row is not None,
                 "activated": bool(row is not None and row["activated_at"] is not None),
+                "expires_at": expires_at,
+                "expired": bool(expires_at and time.time() >= expires_at),
+                "valid_days": store.prize_valid_days(),
             }
         )
 
@@ -253,7 +258,7 @@ def create_prizes_app() -> FastAPI:
             try:
                 con.execute("BEGIN IMMEDIATE")
                 row = con.execute(
-                    "SELECT activated_at FROM issued_keys WHERE key_hash = ? LIMIT 1", (clean,)
+                    "SELECT activated_at, expires_at FROM issued_keys WHERE key_hash = ? LIMIT 1", (clean,)
                 ).fetchone()
                 if row is None:
                     con.execute("ROLLBACK")
@@ -263,14 +268,29 @@ def create_prizes_app() -> FastAPI:
                 if row["activated_at"] is not None:
                     con.execute("ROLLBACK")
                     return JSONResponse(
-                        {"ok": False, "issued": True, "already_used": True, "error": "key already used"}
+                        {
+                            "ok": False,
+                            "issued": True,
+                            "already_used": True,
+                            "expires_at": float(row["expires_at"] or 0.0),
+                            "error": "key already used",
+                        }
                     )
+                expires_at = now + store.prize_valid_seconds()
                 con.execute(
-                    "UPDATE issued_keys SET activated_at = ? WHERE key_hash = ? AND activated_at IS NULL",
-                    (now, clean),
+                    "UPDATE issued_keys SET activated_at = ?, expires_at = ? WHERE key_hash = ? AND activated_at IS NULL",
+                    (now, expires_at, clean),
                 )
                 con.execute("COMMIT")
-                return JSONResponse({"ok": True, "issued": True, "already_used": False})
+                return JSONResponse(
+                    {
+                        "ok": True,
+                        "issued": True,
+                        "already_used": False,
+                        "expires_at": expires_at,
+                        "valid_days": store.prize_valid_days(),
+                    }
+                )
             except Exception:
                 try:
                     con.execute("ROLLBACK")

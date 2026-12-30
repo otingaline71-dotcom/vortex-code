@@ -649,6 +649,11 @@ class VortexTextualApp(App[str | None]):
         color: #a6adc8;
     }
 
+    #prize-key-result, #cloud-key-result {
+        height: auto;
+        min-height: 1;
+    }
+
     .page-title {
         height: 2;
         color: #b4befe;
@@ -1869,6 +1874,13 @@ class VortexTextualApp(App[str | None]):
             f"MCP: подключено серверов {mcp.get('connected', 0)} из {mcp.get('configured', 0)}, "
             f"инструментов {len(mcp.get('tools') or [])}",
         ]
+        if state.get("expires_at"):
+            if state.get("expired"):
+                lines.append("Срок действия ключа истёк — активируйте новый призовой ключ.")
+            else:
+                days = state.get("days_left")
+                suffix = f" (осталось {float(days):.0f} дн.)" if days is not None else ""
+                lines.append(f"Ключ действует до: {state.get('valid_until', '')}{suffix}")
         if state.get("coupon_url"):
             lines.append(f"Страница купона: {state['coupon_url']}")
         widget.update(Text("\n".join(lines), style="#a6e3a1" if state.get("active") else "#cdd6f4"))
@@ -2924,9 +2936,16 @@ class VortexTextualApp(App[str | None]):
                 try:
                     a = center.aaron_state()
                     mcp = a.get("mcp") or {}
+                    validity = ""
+                    if a.get("expires_at"):
+                        validity = (
+                            " · срок ключа истёк"
+                            if a.get("expired")
+                            else f" · действует до {a.get('valid_until', '')}"
+                        )
                     lines.extend(
                         [
-                            f"Аарон АИ: {'активна' if a.get('active') else 'не активна'} · ключ: {'сохранён' if a.get('key_present') else 'нет'}",
+                            f"Аарон АИ: {'активна' if a.get('active') else 'не активна'} · ключ: {'сохранён' if a.get('key_present') else 'нет'}{validity}",
                             f"MCP: {mcp.get('connected', 0)}/{mcp.get('configured', 0)} серверов · инструментов {len(mcp.get('tools') or [])}",
                             f"Купоны: {a.get('coupon_url') or 'ссылка не настроена'}",
                         ]

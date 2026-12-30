@@ -686,6 +686,42 @@ def test_stop_shortcut_requests_agent_cancellation(tmp_path: Path) -> None:
     asyncio.run(exercise())
 
 
+class _PrizeModelCenter(_ModelCenter):
+    @staticmethod
+    def aaron_state() -> dict[str, object]:
+        return {
+            "active": True,
+            "ready": True,
+            "key_present": True,
+            "expires_at": 1801228906.0,
+            "valid_until": "29.01.2027",
+            "days_left": 30.2,
+            "expired": False,
+            "coupon_url": "https://gift.example.test",
+            "mcp": {"connected": 2, "configured": 2, "tools": [1, 2]},
+        }
+
+
+def test_prize_status_shows_validity_and_coupon_url_without_clipping(tmp_path: Path) -> None:
+    app = VortexTextualApp(
+        _runtime(tmp_path / "workspace"),
+        workspace_dir=tmp_path / "workspace",
+        model_center=_PrizeModelCenter(),
+    )
+
+    async def exercise() -> None:
+        async with app.run_test(size=(110, 44)) as pilot:
+            await pilot.press("ctrl+3")
+            await pilot.pause(0.1)
+            widget = app.query_one("#prize-key-result", Static)
+            rendered = str(widget.render())
+            assert "действует до: 29.01.2027" in rendered
+            assert "Страница купона: https://gift.example.test" in rendered
+            assert widget.region.height >= 4
+
+    asyncio.run(exercise())
+
+
 def test_api_key_form_checks_and_saves_without_echoing_secret(tmp_path: Path) -> None:
     center = _CloudModelCenter()
     app = VortexTextualApp(

@@ -428,7 +428,12 @@
       const activeLine = a.active
         ? `<span class="tag ok">модель активна</span>`
         : `<span class="tag">модель не активна</span>`;
-      result.innerHTML = `<div class="list-item"><div class="grow"><div class="title">${esc(a.brand || "Аарон АИ")} · ${activeLine}</div><div class="sub">${keyLine} · ${prizeLine}</div></div></div>`;
+      const expiryLine = a.expires_at
+        ? (a.expired
+          ? ` · <span class="tag warn">срок ключа истёк</span>`
+          : ` · <span class="tag ok">действует до ${esc(a.valid_until || "")}${a.days_left != null ? ` (${Math.round(Number(a.days_left))} дн.)` : ""}</span>`)
+        : "";
+      result.innerHTML = `<div class="list-item"><div class="grow"><div class="title">${esc(a.brand || "Аарон АИ")} · ${activeLine}</div><div class="sub">${keyLine} · ${prizeLine}${expiryLine}</div></div></div>`;
     }
     const mcpBox = $("#aaron-mcp-status");
     if (mcpBox) {

@@ -85,7 +85,7 @@ Environment=VORTEX_PRIZE_KEY_FILE=$DIR/.vortex_memory/secrets/prize_key.txt
 Environment=VORTEX_PRIZE_TUNNEL_FILE=$DIR/.vortex_memory/prize_tunnel_url.txt
 Environment=PYTHONUNBUFFERED=1
 ExecStart=$DIR/.venv/bin/python -m vortexcode.prizes.webapp --host 127.0.0.1 --port $PRIZE_PORT
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]
@@ -105,7 +105,7 @@ Environment=VORTEX_PRIZE_DB=$DIR/.vortex_memory/prizes.sqlite3
 Environment=VORTEX_PRIZE_TUNNEL_FILE=$DIR/.vortex_memory/prize_tunnel_url.txt
 Environment=PYTHONUNBUFFERED=1
 ExecStart=$DIR/.venv/bin/python -m vortexcode.prizes.tunnel --port $PRIZE_PORT
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]

@@ -45,7 +45,9 @@ def test_prize_flow_sets_device_cookie_blocks_device_and_consumes_key_once(monke
     digest = store.key_digest(demo_key)
     check = client.post("/api/prize/verify", json={"hash": digest})
     assert check.status_code == 200
-    assert check.json() == {"issued": True, "activated": False}
+    payload = check.json()
+    assert payload["issued"] is True and payload["activated"] is False
+    assert payload["expires_at"] == 0.0 and payload["expired"] is False
     absent = client.post("/api/prize/verify", json={"hash": "0" * 64})
     assert absent.json()["issued"] is False
 
@@ -53,12 +55,17 @@ def test_prize_flow_sets_device_cookie_blocks_device_and_consumes_key_once(monke
     assert first.status_code == 200
     assert first.json()["ok"] is True
     assert first.json()["already_used"] is False
+    expires_at = float(first.json()["expires_at"])
+    assert expires_at > 0
+    assert 29.0 <= (expires_at - store.time.time()) / 86400.0 <= 31.0
     second = client.post("/api/prize/activate", json={"hash": digest})
     assert second.status_code == 200
     assert second.json()["ok"] is False
     assert second.json()["already_used"] is True
     check_after = client.post("/api/prize/verify", json={"hash": digest})
     assert check_after.json()["activated"] is True
+    assert float(check_after.json()["expires_at"]) == expires_at
+    assert check_after.json()["expired"] is False
 
     # Same device cookie is now blocked from receiving more coupons.
     blocked_page = client.get("/")
@@ -102,6 +109,93 @@ def test_different_device_cannot_use_coupon_bound_to_another_cookie(monkeypatch,
     # Coupon is still available for its real device.
     ok = device_a.get(location)
     assert ok.status_code == 200
+
+
+def test_prize_key_is_valid_for_one_month_and_then_expires(monkeypatch, tmp_path):
+    import time
+
+    from vortexcode.prizes import store
+
+    monkeypatch.setenv("VORTEX_PRIZE_DB", str(tmp_path / "prizes.sqlite3"))
+    monkeypatch.setenv("VORTEX_PRIZE_TUNNEL_FILE", str(tmp_path / "tunnel.txt"))
+    monkeypatch.setenv("VORTEX_PRIZE_REMOTE_SYNC", "0")
+    monkeypatch.delenv("VORTEX_PRIZE_VALID_DAYS", raising=False)
+    monkeypatch.delenv("VORTEX_PRIZE_URL", raising=False)
+    monkeypatch.delenv("VORTEX_PRIZE_VERIFY_URL", raising=False)
+    assert store.prize_valid_days() == 30.0
+
+    key = "oc_sk_one_month_key_1234567890"
+    store.record_issued_key(key, "coupon-1")
+    before = time.time()
+    consumed = store.consume_issued_key(key)
+    assert consumed["ok"] is True and consumed["already_used"] is False
+    expires_at = float(consumed["expires_at"])
+    assert 30 * 86400 - 5 <= expires_at - before <= 30 * 86400 + 5
+
+    valid = store.verify_issued_key(key)
+    assert valid["issued"] is True and valid["activated"] is True
+    assert valid["expired"] is False
+    assert abs(float(valid["expires_at"]) - expires_at) < 1e-6
+
+    # Move the stored expiry into the past: verification now reports an expired key.
+    con = store._connect(create=False)
+    con.execute(
+        "UPDATE issued_keys SET expires_at = ? WHERE key_hash = ?",
+        (time.time() - 10.0, store.key_digest(key)),
+    )
+    con.close()
+    expired = store.verify_issued_key(key)
+    assert expired["expired"] is True
+
+
+def test_legacy_issued_keys_table_is_migrated_for_verify(monkeypatch, tmp_path):
+    import sqlite3
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from vortexcode.prizes import store
+    from vortexcode.prizes.webapp import create_prizes_app
+
+    db = tmp_path / "prizes.sqlite3"
+    key = "oc_sk_legacy_key_1234567890"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE issued_keys ("
+        "key_hash TEXT PRIMARY KEY, coupon_id TEXT NOT NULL, "
+        "issued_at REAL NOT NULL, activated_at REAL)"
+    )
+    con.execute("INSERT INTO issued_keys VALUES (?, ?, ?, ?)", (store.key_digest(key), "c", time.time(), None))
+    con.commit()
+    con.close()
+    monkeypatch.setenv("VORTEX_PRIZE_DB", str(db))
+    monkeypatch.setenv("VORTEX_PRIZE_KEY", key)
+    monkeypatch.setenv("VORTEX_PRIZE_TUNNEL_FILE", str(tmp_path / "tunnel.txt"))
+
+    client = TestClient(create_prizes_app(), follow_redirects=False, base_url="https://testserver")
+    payload = client.post("/api/prize/verify", json={"hash": store.key_digest(key)}).json()
+    assert payload["issued"] is True and payload["activated"] is False
+    activated = client.post("/api/prize/activate", json={"hash": store.key_digest(key)}).json()
+    assert activated["ok"] is True
+    assert float(activated["expires_at"]) > time.time() + 29 * 86400
+
+
+def test_sync_coupon_url_finds_live_gift_api_and_caches_it(monkeypatch, tmp_path):
+    from vortexcode.prizes import store
+
+    monkeypatch.delenv("VORTEX_PRIZE_URL", raising=False)
+    monkeypatch.delenv("VORTEX_PRIZE_VERIFY_URL", raising=False)
+    monkeypatch.setenv("VORTEX_PRIZE_DB", str(tmp_path / "prizes.sqlite3"))
+    monkeypatch.setenv("VORTEX_PRIZE_TUNNEL_FILE", str(tmp_path / "prize_tunnel_url.txt"))
+    monkeypatch.setenv("VORTEX_PRIZE_REMOTE_SYNC", "1")
+    live = "https://gift-api.example.test"
+    monkeypatch.setattr(store, "remote_tunnel_url", lambda timeout=5.0: live)
+    monkeypatch.setattr(store, "probe_coupon_url", lambda url, timeout=4.0: url == live)
+
+    assert store.coupon_url() == ""
+    assert store.sync_coupon_url(force=True) == live
+    assert store.coupon_url() == live
+    assert (tmp_path / "prize_tunnel_url.txt").read_text(encoding="utf-8").strip() == live
 
 
 def test_verify_and_consume_issued_key_use_remote_service(monkeypatch, tmp_path):

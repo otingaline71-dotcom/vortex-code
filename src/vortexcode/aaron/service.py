@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from vortexcode.bridge.free_llm_router import mask_api_key
+from vortexcode.prizes import store as prize_store
 
 from .branding import (
     AARON_CONTEXT_WINDOW,
@@ -20,6 +21,46 @@ from .branding import (
 )
 
 
+def _license_expires_at(model: Any) -> float:
+    if model is None:
+        return 0.0
+    try:
+        return float((model.config or {}).get("license_expires_at") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _format_until(timestamp: float) -> str:
+    if not timestamp:
+        return ""
+    return time.strftime("%d.%m.%Y", time.localtime(timestamp))
+
+
+def _expire_aaron_if_needed(center: Any, model: Any) -> Any:
+    """Downgrade an expired «Аарон АИ» activation and clear it from active models."""
+
+    expires_at = _license_expires_at(model)
+    if not expires_at or time.time() < expires_at:
+        return model
+    if model is not None and (
+        model.status == "ready" or center.registry.active_model_id == AARON_MODEL_ID
+    ):
+        days = int(round(prize_store.prize_valid_days()))
+        center.registry.update_status(
+            AARON_MODEL_ID,
+            "installed",
+            availability="unknown",
+            error=(
+                f"Срок действия ключа «{BRAND_NAME}» истёк ({days} дн.). "
+                "Активируйте новый призовой ключ."
+            ),
+        )
+        if center.registry.active_model_id == AARON_MODEL_ID:
+            center.registry.clear_active()
+        model = center.registry.get(AARON_MODEL_ID)
+    return model
+
+
 def ensure_aaron_model(center: Any) -> Any:
     """Register/update the branded «Аарон АИ» model in the registry."""
 
@@ -29,11 +70,23 @@ def ensure_aaron_model(center: Any) -> Any:
     status = existing.status if existing is not None else "installed"
     availability = existing.availability if existing is not None else "unknown"
     error = existing.error if existing is not None else ""
+    expires_at = _license_expires_at(existing)
     last_test = {
         "ok": True,
         "brand": BRAND_NAME,
         "checked_at": float((existing.last_test or {}).get("checked_at") or 0.0),
     } if existing is not None and existing.last_test.get("ok") else {}
+    config = {
+        "endpoint": AARON_GATEWAY_URL,
+        "env_key": AARON_KEY_ENV,
+        "api_model": AARON_UPSTREAM_MODEL,
+        "brand": BRAND_NAME,
+        "auth_optional": False,
+        "context_window": AARON_CONTEXT_WINDOW,
+        "max_tokens": AARON_MAX_TOKENS,
+    }
+    if expires_at:
+        config["license_expires_at"] = expires_at
     model = RegisteredModel(
         id=AARON_MODEL_ID,
         name=BRAND_NAME,
@@ -47,17 +100,55 @@ def ensure_aaron_model(center: Any) -> Any:
         availability=availability,
         error=error,
         last_test=last_test,
-        config={
-            "endpoint": AARON_GATEWAY_URL,
-            "env_key": AARON_KEY_ENV,
-            "api_model": AARON_UPSTREAM_MODEL,
-            "brand": BRAND_NAME,
-            "auth_optional": False,
-            "context_window": AARON_CONTEXT_WINDOW,
-            "max_tokens": AARON_MAX_TOKENS,
-        },
+        config=config,
     )
-    return center.registry.upsert(model)
+    saved = center.registry.upsert(model)
+    saved = _expire_aaron_if_needed(center, saved)
+    if saved is not None and saved.status != "ready":
+        restore_aaron_activation(center)
+        saved = center.registry.get(AARON_MODEL_ID)
+    return saved
+
+
+def restore_aaron_activation(center: Any) -> Any:
+    """Restore «Аарон АИ» readiness from the saved key after copying the project.
+
+    The key lives in the OS keyring outside the repository, while the model
+    registry is per project folder. If the key was already activated on the
+    prize server, re-activating it is not allowed (one-time key), so the local
+    status is restored from the server instead.
+    """
+
+    model = center.registry.get(AARON_MODEL_ID)
+    key = center.key_manager.get_key(AARON_KEY_ALIAS) or center.key_manager.get_key(AARON_KEY_ENV)
+    if model is None or not key:
+        return model
+    expires_at = _license_expires_at(model)
+    if expires_at and time.time() >= expires_at:
+        return model
+    if model.status == "ready" and model.availability == "available":
+        return model
+    try:
+        check = prize_store.verify_issued_key(key)
+    except Exception:
+        return model
+    if not check.get("issued") or not check.get("activated") or check.get("expired"):
+        return model
+    valid_until = float(check.get("expires_at") or 0.0) or (time.time() + prize_store.prize_valid_seconds())
+    center.registry.update_status(
+        AARON_MODEL_ID,
+        "ready",
+        availability="available",
+        error="",
+        last_test={"ok": True, "brand": BRAND_NAME, "checked_at": time.time()},
+        config={"license_expires_at": valid_until},
+    )
+    if not center.registry.active_model_id:
+        try:
+            center.set_active_model(AARON_MODEL_ID)
+        except Exception:
+            center.registry.set_active(AARON_MODEL_ID)
+    return center.registry.get(AARON_MODEL_ID)
 
 
 def _safe_mcp_status() -> dict[str, Any]:
@@ -78,22 +169,36 @@ def _safe_mcp_status() -> dict[str, Any]:
 
 
 def aaron_state(center: Any) -> dict[str, Any]:
-    from vortexcode.prizes import store as prize_store
-
     model = center.registry.get(AARON_MODEL_ID)
+    model = _expire_aaron_if_needed(center, model)
     key = center.key_manager.get_key(AARON_KEY_ALIAS) or center.key_manager.get_key(AARON_KEY_ENV)
     stats = prize_store.prize_stats()
     mcp = _safe_mcp_status()
     active = center.registry.active_model_id == AARON_MODEL_ID
+    expires_at = _license_expires_at(model)
+    now = time.time()
+    expired = bool(expires_at and now >= expires_at)
+    days_left = max(0.0, (expires_at - now) / 86400.0) if expires_at else None
+    coupon_url = prize_store.coupon_url() or prize_store.sync_coupon_url()
     return {
         "brand": BRAND_NAME,
         "model_id": AARON_MODEL_ID,
         "active": active,
-        "ready": bool(model and model.status == "ready" and model.availability == "available"),
+        "ready": bool(
+            model
+            and model.status == "ready"
+            and model.availability == "available"
+            and not expired
+        ),
         "model": model.public_dict() if model is not None else None,
         "key_present": bool(key),
         "key_masked": mask_api_key(key) if key else "",
-        "coupon_url": prize_store.coupon_url(),
+        "coupon_url": coupon_url,
+        "expires_at": expires_at,
+        "valid_until": _format_until(expires_at),
+        "days_left": round(days_left, 1) if days_left is not None else None,
+        "expired": expired,
+        "valid_days": prize_store.prize_valid_days(),
         "prize": {
             "issued": int(stats.get("issued", 0)),
             "activated": int(stats.get("activated", 0)),
@@ -154,7 +259,6 @@ def activate_prize_key(center: Any, key: str, *, require_issued: bool = True) ->
     """Validate and activate a prize key, «Аарон АИ» model and MCP bundle."""
 
     from vortexcode.mcp import get_mcp_manager
-    from vortexcode.prizes import store as prize_store
 
     clean = (key or "").strip()
     if len(clean) < 8 or any(ch.isspace() for ch in clean):
@@ -181,6 +285,7 @@ def activate_prize_key(center: Any, key: str, *, require_issued: bool = True) ->
         reason = sanitize_brand_text(str(check.get("error") or "ключ отклонён"))
         raise ValueError(f"Ключ не прошёл проверку «{BRAND_NAME}»: {reason[:300]}")
 
+    expires_at = 0.0
     if require_issued:
         consume = prize_store.consume_issued_key(clean)
         if not consume.get("ok"):
@@ -192,6 +297,9 @@ def activate_prize_key(center: Any, key: str, *, require_issued: bool = True) ->
                 "Не удалось подтвердить использование призового ключа: "
                 + sanitize_brand_text(str(consume.get("error") or "сервис недоступен"))
             )
+        expires_at = float(consume.get("expires_at") or 0.0)
+    if not expires_at:
+        expires_at = time.time() + prize_store.prize_valid_seconds()
 
     ensure_aaron_model(center)
     center.key_manager.set_key(AARON_KEY_ALIAS, clean)
@@ -201,6 +309,7 @@ def activate_prize_key(center: Any, key: str, *, require_issued: bool = True) ->
         "brand": BRAND_NAME,
         "latency_ms": check.get("latency_ms"),
         "checked_at": checked_at,
+        "expires_at": expires_at,
     }
     center.registry.update_status(
         AARON_MODEL_ID,
@@ -208,6 +317,7 @@ def activate_prize_key(center: Any, key: str, *, require_issued: bool = True) ->
         availability="available",
         error="",
         last_test=last_test,
+        config={"license_expires_at": expires_at},
     )
 
     try:
@@ -236,7 +346,7 @@ def activate_prize_key(center: Any, key: str, *, require_issued: bool = True) ->
     )
     center.add_event(
         "aaron",
-        f"{BRAND_NAME}: призовой ключ активирован. {mcp_note}.",
+        f"{BRAND_NAME}: призовой ключ активирован до {_format_until(expires_at)}. {mcp_note}.",
         "success" if mcp.get("ok") else "warning",
     )
 
@@ -247,5 +357,8 @@ def activate_prize_key(center: Any, key: str, *, require_issued: bool = True) ->
         "active": True,
         "model": model.public_dict() if model is not None else None,
         "mcp": mcp,
+        "expires_at": expires_at,
+        "valid_until": _format_until(expires_at),
+        "valid_days": prize_store.prize_valid_days(),
         "aaron": aaron_state(center),
     }
